@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Furumi settings</title>
+  <style>
+    :root { color-scheme: dark; font: 13px system-ui,sans-serif; background:#24282e; color:#d0dce3; }
+    body { margin:16px; max-width:420px; }
+    h1 { font-size:16px; margin:0 0 18px; }
+    label { display:block; margin:0 0 16px; }
+    select { display:block; box-sizing:border-box; width:100%; margin-top:7px; padding:7px 9px; border:1px solid #536472; border-radius:5px; background:#202a33; color:inherit; }
+    .check { display:flex; align-items:center; gap:9px; }
+    input { accent-color:#81a8be; width:16px; height:16px; margin:0; }
+    small { display:block; line-height:1.5; color:#99acba; }
+    #status { margin-top:14px; min-height:20px; }
+    :disabled { opacity:.55; }
+  </style>
+  <script src="property-inspector.js" defer></script>
+</head>
+<body>
+  <h1>Furumi</h1>
+  <label>Infobar background
+    <select id="infobar-background" disabled>
+      <option value="none">None</option>
+      <option value="spectrogram">Spectrogram</option>
+      <option value="bars">Bars</option>
+    </select>
+  </label>
+  <label class="check"><input id="album-art-2x2" type="checkbox" disabled>2×2 album art</label>
+  <label class="check"><input id="invert-colors" type="checkbox" disabled>Invert colors</label>
+  <small>Applies to all Furumi keys and Infobars. Spectrogram and Bars use only audio playing on this computer.</small>
+  <small id="status" role="status">Connecting to OpenDeck…</small>
+</body>
+</html>

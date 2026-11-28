@@ -506,6 +506,21 @@ the TUI command adapter and web player hub, but does not start a browser or
 PostgreSQL and does not cover web database migrations. Both tests use temporary
 identities and data; no running player or user library is used.
 
+## Stream Deck Neo / OpenDeck
+
+The native Rust [OpenDeck plugin](integrations/opendeck/README.md) provides
+playback buttons, direct transfer to an online trusted device, a clean album
+cover key opening Functions, similarity radio, role colors and a scrolling
+Neo Infobar. Its shared settings offer a scrolling spectrogram or live frequency
+bars for local audio, album art across four keys and role-colored icons on
+black. It targets OpenDeck 2.14.2 on Windows, macOS and Linux. Download the
+`furumi-opendeck` ZIP for your operating system alongside the player from
+[GitHub Releases](https://github.com/Furumi-stack/furumi-tui/releases).
+
+The running player also accepts local commands such as `furumi ctl status`,
+`furumi ctl play-pause`, `furumi ctl seek -10` and `furumi ctl transfer DEVICE_ID`.
+See [local control](docs/local-control.md) for the JSON API and authority boundary.
+
 ## License
 
 Furumi is released under the

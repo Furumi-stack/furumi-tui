@@ -1663,7 +1663,7 @@ impl RepeatMode {
 
 /// Playback state mirrored for the UI: the queue, the loaded track and the
 /// position polled from the audio thread on every tick.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PlayerBar {
     pub queue: Vec<TrackItem>,
     pub queue_pos: usize,
@@ -1732,6 +1732,7 @@ impl DevicePlaybackRole {
 
 #[derive(Debug, Default)]
 pub struct DevicePlaybackState {
+    pub(crate) control: super::remote_playback::RemotePlayback,
     pub config: music_dht::playback::Config,
     pub role: DevicePlaybackRole,
     pub self_device_id: String,
@@ -2022,6 +2023,7 @@ pub struct AppState {
     pub queue_tab: QueueTab,
     pub federation: FederationTab,
     pub similarity: SimilarityTab,
+    pub(super) radio: super::radio::Radio,
     pub podcasts: PodcastsTab,
     /// The one federated artist card being viewed (name + loading state);
     /// opening another card replaces it.

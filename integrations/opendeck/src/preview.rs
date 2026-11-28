@@ -1,0 +1,465 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use furumi_control_protocol::{
+    API_VERSION, Device, Radio, RemoteCommand, RemoteCommandState, Repeat, Role, Snapshot, Track,
+};
+use image::{Rgb, RgbImage};
+
+use crate::model::{Binding, Deck, Screen};
+use crate::render;
+
+const PANEL_WIDTH: u32 = 64 + crate::artwork::KEY_PIXELS * 4 + crate::artwork::GAP_PX * 3;
+const PANEL_HEIGHT: u32 = 343;
+const BAR_Y: i64 = 273;
+
+pub fn fixture() -> Snapshot {
+    let devices = [
+        ("self", "This PC"),
+        ("laptop", "Laptop"),
+        ("studio", "Studio"),
+        ("lounge", "Living room speakers"),
+        ("mac", "MacBook"),
+    ]
+    .into_iter()
+    .map(|(id, name)| Device {
+        id: id.into(),
+        name: name.into(),
+        is_self: id == "self",
+        active: id == "self",
+        online: true,
+        can_transfer: true,
+        unavailable_reason: None,
+    })
+    .collect();
+    Snapshot {
+        api_version: API_VERSION,
+        revision: 1,
+        updated_at_ms: 0,
+        role: Role::Active,
+        self_device_id: "self".into(),
+        active_device_id: Some("self".into()),
+        active_device_name: Some("This PC".into()),
+        playing: true,
+        paused: false,
+        position_secs: 83.0,
+        duration_secs: 245.0,
+        volume: 70,
+        shuffle: false,
+        repeat: Repeat::Off,
+        radio: Radio::default(),
+        remote_command: Some(Default::default()),
+        spectrum_supported: false,
+        track: Some(Track {
+            key: "preview-track".into(),
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            album: "Hurry Up, We're Dreaming".into(),
+            year: Some(2011),
+            artwork_id: None,
+        }),
+        devices,
+    }
+}
+
+/// Offline examples at device resolution. Each pair receives identical band frames.
+fn infobar_backgrounds(directory: &Path) -> Result<()> {
+    use crate::settings::InfobarBackground;
+    use crate::spectrum::{Frame, History};
+    let snapshot = fixture();
+    let mut deck = Deck::default();
+    let modes = [
+        ("Spectrogram", InfobarBackground::Spectrogram),
+        ("Bars", InfobarBackground::Bars),
+    ];
+    let cases = [
+        ("Quiet passage", 14usize, 85.0),
+        ("Bass hit", 6, 242.0),
+        ("Treble hit", 24, 242.0),
+    ];
+    let mut sheet = RgbImage::from_pixel(2 * render::BAR_WIDTH + 36, 296, Rgb([24, 27, 32]));
+    for (column, (label, _)) in modes.iter().enumerate() {
+        let x = 12 + column as i32 * (render::BAR_WIDTH as i32 + 12);
+        render::preview_label(&mut sheet, label, x, 8, render::BAR_WIDTH as i32);
+    }
+    for (row, (label, center, amplitude)) in cases.into_iter().enumerate() {
+        let mut history = History::default();
+        for sequence in 1..=232 {
+            let phase = ((sequence + 8) % 12) as f32;
+            let pulse = (-phase / 4.5).exp();
+            let bands = std::array::from_fn(|band: usize| {
+                let distance = band.abs_diff(center) as f32 / 3.1;
+                let emphasis = (-0.5 * distance.powi(2)).exp();
+                let texture = ((band as f32 * 0.94 + sequence as f32 * 0.12).sin() + 1.0) * 0.09;
+                (amplitude * (0.09 + texture + emphasis * (0.2 + 0.64 * pulse))).min(255.0) as u8
+            });
+            history.ingest(Frame {
+                epoch: 1,
+                sequence,
+                bands: Some(bands),
+            });
+        }
+        let y = 32 + row as i32 * 88;
+        render::preview_label(&mut sheet, label, 12, y, 240);
+        for (column, (_, mode)) in modes.iter().enumerate() {
+            deck.preferences.infobar_background = *mode;
+            let frame = render::bar_with_spectrum(
+                &deck,
+                Some(&snapshot),
+                Duration::ZERO,
+                Duration::ZERO,
+                Some(&history),
+            );
+            let x = 12 + column as i64 * (i64::from(render::BAR_WIDTH) + 12);
+            image::imageops::overlay(&mut sheet, &frame, x, i64::from(y + 20));
+        }
+    }
+    sheet.save(directory.join("infobar-backgrounds.png"))?;
+    Ok(())
+}
+
+fn appearance(directory: &Path, artwork: &crate::artwork::PreparedArt) -> Result<()> {
+    use crate::settings::InfobarBackground;
+    let mut history = crate::spectrum::History::default();
+    for sequence in 1..=232 {
+        let bands = std::array::from_fn(|band| {
+            let t = sequence as f32 * 0.075;
+            let frequency = band as f32 * 0.31;
+            ((t.sin() * frequency.cos() * 0.5 + 0.5) * 210.0) as u8
+        });
+        history.ingest(crate::spectrum::Frame {
+            epoch: 1,
+            sequence,
+            bands: Some(bands),
+        });
+    }
+    let mut sheet = RgbImage::from_pixel(
+        PANEL_WIDTH * 2 + 48,
+        (PANEL_HEIGHT + 44) * 4 + 10,
+        Rgb([24, 27, 32]),
+    );
+    let labels = [
+        "Default / plain Infobar",
+        "2x2 art / 41px physical gaps",
+        "Inverted Active / fixture spectrum",
+        "Inverted 2x2 / fixture bars",
+        "Inverted Control / no local spectrum",
+        "Inverted Jam host / fixture spectrum",
+        "Inverted Functions",
+        "Inverted Devices",
+    ];
+    let now = Instant::now();
+    for (index, label) in labels.into_iter().enumerate() {
+        let mut snapshot = fixture();
+        snapshot.spectrum_supported = true;
+        snapshot.repeat = Repeat::One;
+        snapshot.shuffle = true;
+        let mut deck = Deck::default();
+        deck.preferences.album_art_2x2 = matches!(index, 1 | 3);
+        deck.preferences.invert_colors = index >= 2;
+        if matches!(index, 2 | 5) {
+            deck.preferences.infobar_background = InfobarBackground::Spectrogram;
+        } else if index == 3 {
+            deck.preferences.infobar_background = InfobarBackground::Bars;
+        }
+        if index == 4 {
+            snapshot.role = Role::Control;
+            snapshot.active_device_id = Some("laptop".into());
+            snapshot.active_device_name = Some("Laptop".into());
+        }
+        if index == 5 {
+            snapshot.role = Role::Jam;
+        }
+        if index == 6 {
+            deck.screen = Screen::Functions;
+        }
+        if index == 7 {
+            deck.release(Binding::Devices, Some(&snapshot));
+        }
+        let mut panel = RgbImage::from_pixel(PANEL_WIDTH, PANEL_HEIGHT, Rgb([218, 221, 224]));
+        for slot in 0..8 {
+            let key = render::key_prepared(slot, &deck, Some(&snapshot), Some(artwork), now);
+            image::imageops::overlay(
+                &mut panel,
+                &key,
+                32 + (slot % 4) as i64 * i64::from(crate::artwork::KEY_STRIDE),
+                16 + (slot / 4) as i64 * i64::from(crate::artwork::KEY_STRIDE),
+            );
+            key.save(directory.join(format!("appearance-{index}-key-{slot}.png")))?;
+        }
+        let bar = render::bar_with_spectrum(
+            &deck,
+            Some(&snapshot),
+            Duration::ZERO,
+            Duration::ZERO,
+            Some(&history),
+        );
+        bar.save(directory.join(format!("appearance-{index}-infobar.png")))?;
+        image::imageops::overlay(&mut panel, &bar, i64::from((PANEL_WIDTH - 248) / 2), BAR_Y);
+        let x = 16 + (index % 2) as i64 * i64::from(PANEL_WIDTH + 16);
+        let y = 10 + (index / 2) as i64 * i64::from(PANEL_HEIGHT + 44);
+        render::preview_label(&mut sheet, label, x as i32, y as i32, PANEL_WIDTH as i32);
+        image::imageops::overlay(&mut sheet, &panel, x, y + 24);
+    }
+    sheet.save(directory.join("appearance-options.png"))?;
+    let mut mosaic = RgbImage::from_pixel(
+        crate::artwork::PHYSICAL_MOSAIC_SIZE,
+        crate::artwork::PHYSICAL_MOSAIC_SIZE,
+        Rgb([218, 221, 224]),
+    );
+    let mut deck = Deck::default();
+    deck.preferences.album_art_2x2 = true;
+    let snapshot = fixture();
+    for (slot, x, y) in [
+        (0, 0, 0),
+        (1, crate::artwork::KEY_STRIDE, 0),
+        (4, 0, crate::artwork::KEY_STRIDE),
+        (5, crate::artwork::KEY_STRIDE, crate::artwork::KEY_STRIDE),
+    ] {
+        let key = render::key_prepared(slot, &deck, Some(&snapshot), Some(artwork), now);
+        image::imageops::overlay(&mut mosaic, &key, i64::from(x), i64::from(y));
+    }
+    mosaic.save(directory.join("album-2x2-layout.png"))?;
+    let mut comparison = RgbImage::from_pixel(233 * 3 + 64, 273, Rgb([24, 27, 32]));
+    for (index, label) in ["Both off", "Repeat One enabled", "Shuffle enabled"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut snapshot = fixture();
+        snapshot.repeat = if index == 1 { Repeat::One } else { Repeat::Off };
+        snapshot.shuffle = index == 2;
+        let mut mosaic = RgbImage::from_pixel(233, 233, Rgb([218, 221, 224]));
+        for (slot, x, y) in [(0, 0, 0), (1, 137, 0), (4, 0, 137), (5, 137, 137)] {
+            let key = render::key_prepared(slot, &deck, Some(&snapshot), Some(artwork), now);
+            image::imageops::overlay(&mut mosaic, &key, x, y);
+        }
+        let x = 16 + index as i64 * 249;
+        render::preview_label(&mut comparison, label, x as i32, 8, 233);
+        image::imageops::overlay(&mut comparison, &mosaic, x, 32);
+    }
+    comparison.save(directory.join("album-overlay-controls.png"))?;
+    Ok(())
+}
+
+pub fn write(directory: &Path) -> Result<()> {
+    std::fs::create_dir_all(directory)?;
+    let mut sheet = RgbImage::from_pixel(
+        PANEL_WIDTH * 2 + 48,
+        (PANEL_HEIGHT + 15) * 4 + 10,
+        Rgb([24, 27, 32]),
+    );
+    // Deliberately synthetic cover fixture; no copyrighted album artwork is
+    // bundled. It demonstrates an untinted full-bleed artwork key.
+    let mut artwork = RgbImage::new(384, 384);
+    for (x, y, p) in artwork.enumerate_pixels_mut() {
+        let (sx, sy) = (x / 4, y / 4);
+        let horizon = 52;
+        *p = if sy < horizon {
+            Rgb([
+                20 + (sx / 3) as u8,
+                35 + (sy / 2) as u8,
+                90 + (sx / 2) as u8,
+            ])
+        } else {
+            Rgb([100 + (sx / 2) as u8, 35 + (sy / 3) as u8, 65])
+        };
+        if (sx as i32 - 62).pow(2) + (sy as i32 - 28).pow(2) < 100 {
+            *p = Rgb([244, 169, 81]);
+        }
+    }
+    artwork.save(directory.join("cover-fixture.png"))?;
+    let prepared = crate::artwork::PreparedArt::new(artwork.clone());
+    for (index, name) in [
+        "active",
+        "control",
+        "jam",
+        "functions",
+        "devices",
+        "radio-starting",
+        "control-pending",
+        "control-confirmed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut snapshot = fixture();
+        let mut deck = Deck::default();
+        if *name == "active" {
+            snapshot.repeat = Repeat::All;
+            snapshot.shuffle = true;
+        }
+        if name.starts_with("control") {
+            snapshot.role = Role::Control;
+            snapshot.paused = true;
+            snapshot.active_device_id = Some("laptop".into());
+            snapshot.active_device_name = Some("Laptop".into());
+            snapshot.shuffle = true;
+        }
+        if *name == "control-pending" {
+            snapshot.remote_command = Some(RemoteCommand {
+                id: 7,
+                state: RemoteCommandState::Pending,
+                error: None,
+            });
+            deck.remote.observe(&snapshot, Instant::now());
+        }
+        if *name == "control-confirmed" {
+            snapshot.paused = false;
+            snapshot.remote_command = Some(RemoteCommand {
+                id: 7,
+                state: RemoteCommandState::Confirmed,
+                error: None,
+            });
+        }
+        if *name == "jam" {
+            snapshot.role = Role::Jam;
+            snapshot.active_device_name = Some("Studio".into());
+            snapshot.repeat = Repeat::One;
+        }
+        if *name == "functions" || *name == "radio-starting" {
+            deck.screen = Screen::Functions;
+        }
+        if *name == "radio-starting" {
+            deck.radio = Some(crate::model::PendingRadio {
+                request_id: "preview".into(),
+                baseline: 0,
+                started: std::time::Instant::now(),
+            });
+        }
+        if *name == "devices" {
+            deck.release(Binding::Devices, Some(&snapshot));
+        }
+        let now = Instant::now();
+        if let Screen::Devices { targets, .. } = &deck.screen
+            && let Some(slot) = targets.iter().position(|d| d.id == "lounge")
+        {
+            for seconds in [0, 4, 7] {
+                render::key(
+                    slot,
+                    &deck,
+                    Some(&snapshot),
+                    None,
+                    now + Duration::from_secs(seconds),
+                )
+                .save(directory.join(format!("device-name-{seconds}s.png")))?;
+            }
+        }
+        let mut panel = RgbImage::from_pixel(PANEL_WIDTH, PANEL_HEIGHT, Rgb([218, 221, 224]));
+        for slot in 0..8 {
+            let key = render::key_prepared(slot, &deck, Some(&snapshot), Some(&prepared), now);
+            key.save(directory.join(format!("{name}-key-{slot}.png")))?;
+            image::imageops::overlay(
+                &mut panel,
+                &key,
+                32 + (slot % 4) as i64 * i64::from(crate::artwork::KEY_STRIDE),
+                16 + (slot / 4) as i64 * i64::from(crate::artwork::KEY_STRIDE),
+            );
+        }
+        let bar = render::bar(&deck, Some(&snapshot), Duration::ZERO, Duration::ZERO);
+        bar.save(directory.join(format!("{name}-infobar.png")))?;
+        image::imageops::overlay(&mut panel, &bar, i64::from((PANEL_WIDTH - 248) / 2), BAR_Y);
+        panel.save(directory.join(format!("{name}-screen.png")))?;
+        image::imageops::overlay(
+            &mut sheet,
+            &panel,
+            16 + (index % 2) as i64 * i64::from(PANEL_WIDTH + 16),
+            10 + (index / 2) as i64 * i64::from(PANEL_HEIGHT + 15),
+        );
+    }
+    sheet.save(directory.join("all-screens.png"))?;
+    appearance(directory, &prepared)?;
+    infobar_backgrounds(directory)?;
+    let mut covers = RgbImage::from_pixel(856, 168, Rgb([24, 27, 32]));
+    render::preview_label(
+        &mut covers,
+        "Cover: missing (first four), loading (next two), ready",
+        16,
+        6,
+        824,
+    );
+    let now = Instant::now();
+    for (index, name) in [
+        "Active",
+        "Control",
+        "Jam",
+        "Offline",
+        "Loading 1",
+        "Loading 2",
+        "Ready",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut snapshot = fixture();
+        snapshot.role = match index {
+            1 => Role::Control,
+            2 => Role::Jam,
+            _ => Role::Active,
+        };
+        let mut deck = Deck::default();
+        if index == 4 || index == 5 {
+            deck.artwork_loading = Some(now);
+        }
+        let snapshot = if index == 3 { None } else { Some(&snapshot) };
+        let art = if index == 6 { Some(&artwork) } else { None };
+        let at = if index == 5 {
+            now + Duration::from_millis(100)
+        } else {
+            now
+        };
+        let key = render::key(0, &deck, snapshot, art, at);
+        key.save(directory.join(format!("cover-state-{index}.png")))?;
+        let x = 16 + index as i64 * 120;
+        image::imageops::overlay(&mut covers, &key, x, 34);
+        render::preview_label(&mut covers, name, x as i32, 140, 112);
+    }
+    covers.save(directory.join("artwork-states.png"))?;
+    let offline = Deck::default();
+    render::bar(&offline, None, Duration::ZERO, Duration::ZERO)
+        .save(directory.join("offline-infobar.png"))?;
+    let snapshot = fixture();
+    let frames: Vec<_> = (0..100)
+        .map(|i| {
+            let bar = render::bar(
+                &Deck::default(),
+                Some(&snapshot),
+                Duration::from_millis(i * 100),
+                Duration::ZERO,
+            );
+            image::Frame::from_parts(
+                image::DynamicImage::ImageRgb8(bar).into_rgba8(),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(100, 1),
+            )
+        })
+        .collect();
+    // Individual PNG frames are sufficient to inspect the real renderer without
+    // introducing an animation encoder dependency into the runtime.
+    for (i, frame) in frames.into_iter().enumerate().step_by(10) {
+        frame
+            .buffer()
+            .save(directory.join(format!("marquee-{i:03}.png")))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_uses_runtime_renderer_and_preserves_native_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path()).unwrap();
+        assert_eq!(
+            image::image_dimensions(dir.path().join("active-key-0.png")).unwrap(),
+            (96, 96)
+        );
+        assert_eq!(
+            image::image_dimensions(dir.path().join("control-infobar.png")).unwrap(),
+            (248, 58)
+        );
+        assert!(dir.path().join("all-screens.png").exists());
+    }
+}

@@ -1037,9 +1037,15 @@ fn draw_status(frame: &mut Frame, area: Rect, state: &AppState) {
     let (center, _) = player_right_line(state, area.width.saturating_sub(mode_area.width));
 
     let mut spans = Vec::new();
+    let command_pending = state.device_playback.control.busy();
     match &player.current {
         Some(track) if player.playing => {
-            if player.paused {
+            if command_pending {
+                spans.push(Span::styled(
+                    format!("{} ", state.spinner()),
+                    theme::accent_for(state),
+                ));
+            } else if player.paused {
                 spans.push(Span::styled("⏸ ", theme::dim()));
             } else {
                 spans.push(Span::styled("▶ ", theme::accent_for(state)));
@@ -1051,6 +1057,12 @@ fn draw_status(frame: &mut Frame, area: Rect, state: &AppState) {
             spans.push(Span::styled(
                 format!(" — {}", track.artist_line()),
                 theme::dim(),
+            ));
+        }
+        _ if command_pending => {
+            spans.push(Span::styled(
+                format!("{} stopped", state.spinner()),
+                theme::accent_for(state),
             ));
         }
         _ => {
@@ -1082,6 +1094,14 @@ fn draw_status(frame: &mut Frame, area: Rect, state: &AppState) {
     }
 
     let message = match &state.status_message {
+        _ if command_pending => Line::styled(
+            format!(
+                "{} controlling {}",
+                state.spinner(),
+                state.device_playback.active_label()
+            ),
+            theme::accent_for(state),
+        ),
         Some(message) if is_waiting_message(message) => Line::from(vec![
             Span::styled(format!("{} ", state.spinner()), theme::accent_for(state)),
             Span::styled(message.clone(), theme::accent_for(state)),

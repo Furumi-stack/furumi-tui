@@ -1,0 +1,20 @@
+[package]
+name = "furumi-opendeck"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "WTFPL"
+description = "Native Rust Furumi control surface for OpenDeck and Stream Deck Neo"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+fontdue = "0.9"
+furumi-control-protocol = { path = "../control-protocol" }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs"] }
+tokio-tungstenite = "0.28"

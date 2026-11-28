@@ -1,16 +1,25 @@
 [package]
 name = "furumi_tui"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.97"
 description = "A federated P2P player for personal music libraries"
 license = "WTFPL"
+
+[workspace]
+members = ["integrations/control-protocol", "integrations/opendeck"]
+default-members = [".", "integrations/control-protocol", "integrations/opendeck"]
+resolver = "3"
 
 [[bin]]
 name = "furumi"
 path = "src/main.rs"
 
 [dependencies]
+furumi-control-protocol = { path = "integrations/control-protocol" }
+base64 = "0.22.1"
+rand = "0.9"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = "1"
 self-replace = "1.5"
@@ -49,7 +58,7 @@ sha2 = "0.10.9"
 souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["ogg"] }
 thiserror = "2.0.18"
-tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
 toml = "1.1.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -69,6 +78,3 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Wi
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.186"
-
-[dev-dependencies]
-base64 = "0.22.1"

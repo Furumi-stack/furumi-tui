@@ -132,6 +132,424 @@ fn test_track(id: i64) -> TrackItem {
     }
 }
 
+#[test]
+fn control_snapshot_keeps_idle_devices_and_hides_revoked_members() {
+    let mut state = AppState::default();
+    state.device_playback.self_device_id = "self".into();
+    state.device_playback.self_device_name = "Local".into();
+    state.federation.devices = Some(crate::devices::DeviceSyncStatus {
+        devices: vec![crate::devices::DeviceStatusRow {
+            device_id: "revoked".into(),
+            revoked: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let snapshot = crate::app::control::published(&state, 9).snapshot;
+    assert_eq!(snapshot.revision, 9);
+    assert!(snapshot.track.is_none());
+    assert_eq!(snapshot.devices.len(), 1);
+    assert!(snapshot.devices[0].online && snapshot.devices[0].can_transfer);
+    assert!(
+        crate::app::control::intent(
+            &state,
+            furumi_control_protocol::Command::Transfer {
+                device_id: "revoked".into()
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn control_handoff_checks_liveness_jam_and_episode_protocol() {
+    use furumi_control_protocol::Command;
+    let mut state = AppState::default();
+    state.device_playback.self_device_id = "self".into();
+    state.player.queue = vec![crate::app::podcast_fixtures::episode_track(1)];
+    state.federation.devices = Some(crate::devices::DeviceSyncStatus {
+        devices: vec![crate::devices::DeviceStatusRow {
+            device_id: "old".into(),
+            name: "Old".into(),
+            protocol_version: 3,
+            last_seen_ms: Some(crate::app::state::unix_time_ms()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let command = Command::Transfer {
+        device_id: "old".into(),
+    };
+    assert!(crate::app::control::intent(&state, command.clone()).is_err());
+    state.federation.devices.as_mut().unwrap().devices[0].protocol_version = 4;
+    assert!(crate::app::control::intent(&state, command.clone()).is_ok());
+    state.device_playback.role = crate::app::state::DevicePlaybackRole::Jam;
+    assert!(crate::app::control::intent(&state, command.clone()).is_err());
+    state.device_playback.role = crate::app::state::DevicePlaybackRole::Active;
+    state.federation.devices.as_mut().unwrap().devices[0].last_seen_ms = None;
+    assert!(crate::app::control::intent(&state, command).is_err());
+}
+
+#[test]
+fn control_uses_episode_identity_and_validates_relative_seek() {
+    use furumi_control_protocol::Command;
+    let mut state = AppState::default();
+    state.player.current = Some(crate::app::podcast_fixtures::episode_track(1));
+    let first = crate::app::control::published(&state, 0)
+        .snapshot
+        .track
+        .unwrap()
+        .key;
+    state.player.current = Some(crate::app::podcast_fixtures::episode_track(2));
+    let second = crate::app::control::published(&state, 0)
+        .snapshot
+        .track
+        .unwrap()
+        .key;
+    assert_ne!(first, second);
+    assert!(crate::app::control::intent(&state, Command::Seek { seconds: i64::MIN }).is_err());
+    assert!(matches!(
+        crate::app::control::intent(&state, Command::Seek { seconds: -10 }),
+        Ok(crate::app::control::Intent::Action(Action::SeekBackward {
+            seconds: 10
+        }))
+    ));
+}
+
+#[test]
+fn ctl_can_request_a_remote_release_cover_without_exposing_podcast_metadata() {
+    use crate::app::control::published;
+    use crate::library::models::ArtistRef;
+    let mut s = AppState::default();
+    let mut remote = test_track(1);
+    remote.artists.push(ArtistRef {
+        id: 4,
+        name: "Artist".into(),
+    });
+    s.player.current = Some(remote);
+    s.federation.settings.enabled = true;
+    let view = published(&s, 1);
+    assert!(view.artwork.path.is_none());
+    assert_eq!(view.artwork.release.as_ref().unwrap().artist, "Artist");
+    assert!(view.snapshot.track.unwrap().artwork_id.is_some());
+    s.player.current = Some(crate::app::podcast_fixtures::episode_track(1));
+    assert!(published(&s, 2).artwork.release.is_none());
+    s.player.current = None;
+    assert!(published(&s, 3).artwork.release.is_none());
+}
+
+fn radio_state() -> AppState {
+    let mut state = AppState::default();
+    state.similarity.settings.enabled = true;
+    state.similarity.settings.max_tracks_per_artist = 5;
+    state.device_playback.active_device_id = Some("self".into());
+    state.player.current = Some(test_track(1));
+    state.player.queue = vec![test_track(1), test_track(2)];
+    state.player.playing = true;
+    state
+}
+
+fn radio_hit(id: i64, score: f32) -> crate::app::state::SimilaritySearchHit {
+    crate::app::state::SimilaritySearchHit::Local {
+        track: test_track(id),
+        score,
+        embedding_signature: [id as u8; music_dht::similarity::SIMILARITY_SIGNATURE_BYTES],
+    }
+}
+
+fn controlling_player() -> (AppState, crate::devices::PlaybackSnapshot) {
+    use crate::app::{playback_state_from_ui, remote_playback, state::DevicePlaybackRole};
+    use music_dht::playback::{Announcement, Claim};
+    let mut s = radio_state();
+    s.device_playback.role = DevicePlaybackRole::Control;
+    s.device_playback.active_device_id = Some("web".into());
+    let report = crate::devices::PlaybackSnapshot {
+        device_id: "web".into(),
+        device_name: "WEB".into(),
+        active: true,
+        updated_at_ms: crate::app::state::unix_time_ms(),
+        state: playback_state_from_ui(&s),
+        coordination: Some(Announcement {
+            version: 1,
+            heartbeat: 10,
+            available: true,
+            playing: true,
+            claim: Some(Claim {
+                counter: 8,
+                issuer: "self".into(),
+                owner: "web".into(),
+            }),
+        }),
+    };
+    remote_playback::remember(&mut s, &report);
+    s.device_playback.last_remote_snapshot = Some(report.clone());
+    (s, report)
+}
+
+#[test]
+fn a_control_pause_waits_for_the_owners_fresh_output_report() {
+    use crate::app::{control, playback_state_from_ui, remote_playback as remote};
+    use furumi_control_protocol::{Command, RemoteCommandState};
+    let (mut s, mut report) = controlling_player();
+    let start = std::time::Instant::now();
+    assert!(matches!(
+        update(&mut s, Action::PlayPause),
+        Some(Effect::TogglePause)
+    ));
+    let desired = playback_state_from_ui(&s);
+    let id = remote::begin(&mut s, remote::Change::Transport, desired, start).unwrap();
+    let snapshot = control::published(&s, 1).snapshot;
+    assert!(!snapshot.paused);
+    assert_eq!(
+        snapshot.remote_command.unwrap().state,
+        RemoteCommandState::Pending
+    );
+    assert!(update(&mut s, Action::PlayPause).is_none());
+    assert!(control::intent(&s, Command::PlayPause).is_err());
+    assert!(control::intent(&s, Command::StartRadio).is_err());
+    // Existing media/keyboard bindings and the local API share the lock.
+    assert!(!s.player.paused);
+    report.state.paused = true;
+    report.coordination.as_mut().unwrap().playing = false;
+    report.coordination.as_mut().unwrap().heartbeat = 11;
+    remote::observe(&mut s, &report, start);
+    assert!(s.device_playback.control.busy()); // Write still in flight.
+    remote::recorded(&mut s, id, Ok(()));
+    for (device, heartbeat, paused, playing) in [
+        ("laptop", 30, true, false),
+        ("web", 10, true, false),
+        ("web", 11, false, true),
+        ("web", 12, true, true),
+    ] {
+        report.device_id = device.into();
+        report.state.paused = paused;
+        let a = report.coordination.as_mut().unwrap();
+        a.heartbeat = heartbeat;
+        a.playing = playing;
+        remote::observe(&mut s, &report, start);
+        assert!(s.device_playback.control.busy());
+        assert!(!control::published(&s, 2).snapshot.paused);
+    }
+    report.coordination.as_mut().unwrap().heartbeat = 13;
+    report.coordination.as_mut().unwrap().playing = false;
+    remote::observe(&mut s, &report, start);
+    assert_eq!(
+        s.device_playback.control.status.state,
+        RemoteCommandState::Confirmed
+    );
+    crate::app::apply_playback_state_to_ui(&mut s, &report.state, None);
+    assert!(control::published(&s, 3).snapshot.paused);
+    assert!(control::intent(&s, Command::PlayPause).is_ok());
+}
+
+#[test]
+fn controller_unlocks_on_timeout_write_failure_or_change_of_owner() {
+    use crate::app::remote_playback as remote;
+    use furumi_control_protocol::RemoteCommandState;
+    let (mut s, report) = controlling_player();
+    let start = std::time::Instant::now();
+    let mut desired = report.state.clone();
+    desired.volume = 55;
+    let first = remote::begin(&mut s, remote::Change::Volume, desired.clone(), start).unwrap();
+    remote::recorded(&mut s, first, Err("Device command failed".into()));
+    assert_eq!(
+        s.device_playback.control.status.state,
+        RemoteCommandState::Failed
+    );
+    let second = remote::begin(&mut s, remote::Change::Volume, desired.clone(), start).unwrap();
+    remote::recorded(&mut s, first, Err("Late failure".into()));
+    assert!(s.device_playback.control.busy());
+    remote::recorded(&mut s, second, Ok(()));
+    remote::tick(&mut s, start + std::time::Duration::from_secs(16));
+    assert_eq!(
+        s.device_playback.control.status.state,
+        RemoteCommandState::Failed
+    );
+    assert_eq!(s.player.volume, report.state.volume);
+    remote::begin(&mut s, remote::Change::Volume, desired, start).unwrap();
+    s.device_playback.active_device_id = Some("new owner".into());
+    remote::tick(&mut s, start);
+    assert!(!s.device_playback.control.busy());
+    assert_eq!(
+        s.device_playback.control.status.error.as_deref(),
+        Some("Playback ownership changed")
+    );
+}
+
+#[test]
+fn remote_seek_modes_and_tracks_wait_for_the_requested_change() {
+    use crate::app::remote_playback as remote;
+    for change in [
+        remote::Change::Seek,
+        remote::Change::Options,
+        remote::Change::Start,
+        remote::Change::Queue,
+        remote::Change::Volume,
+    ] {
+        let (mut s, mut report) = controlling_player();
+        let start = std::time::Instant::now();
+        let mut desired = report.state.clone();
+        match change {
+            remote::Change::Seek => desired.position_secs = 30.0,
+            remote::Change::Options => desired.shuffle = true,
+            remote::Change::Start => desired.queue_pos = 1,
+            remote::Change::Queue => desired.queue.reverse(),
+            remote::Change::Volume => desired.volume = 55,
+            remote::Change::Transport => unreachable!(),
+        }
+        let id = remote::begin(&mut s, change, desired.clone(), start).unwrap();
+        remote::recorded(&mut s, id, Ok(()));
+        report.coordination.as_mut().unwrap().heartbeat += 1;
+        remote::observe(&mut s, &report, start);
+        assert!(s.device_playback.control.busy(), "{change:?}");
+        report.state = desired;
+        // Numeric IDs belong to the owner, even when content is the same.
+        report.state.queue[0].id = 5432;
+        report.coordination.as_mut().unwrap().heartbeat += 1;
+        remote::observe(&mut s, &report, start);
+        assert!(!s.device_playback.control.busy(), "{change:?}");
+    }
+}
+
+#[test]
+fn radio_keeps_queue_until_collection_finishes_and_waits_for_audio_start() {
+    use furumi_control_protocol::RadioState;
+    let mut state = radio_state();
+    let before: Vec<_> = state.player.queue.iter().map(|track| track.id).collect();
+    crate::app::radio::begin(&mut state).unwrap();
+    let id = state.radio.status.id;
+    assert_eq!(state.radio.status.state, RadioState::Searching);
+    assert_eq!(
+        state
+            .player
+            .queue
+            .iter()
+            .map(|track| track.id)
+            .collect::<Vec<_>>(),
+        before
+    );
+    assert!(crate::app::radio::prepare(
+        &mut state,
+        id,
+        Ok(vec![radio_hit(3, 0.8), radio_hit(4, 0.9)])
+    ));
+    assert_eq!(state.player.queue[0].id, 4);
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    crate::app::radio::started(&mut state); // Old source still playing.
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    state.player.current = Some(state.player.queue[0].clone());
+    state.player.paused = false;
+    crate::app::radio::started(&mut state);
+    assert_eq!(state.radio.status.state, RadioState::Playing);
+}
+
+#[test]
+fn radio_errors_empty_matches_and_stale_results_preserve_the_existing_queue() {
+    use furumi_control_protocol::RadioState;
+    for result in [Err("peer error".into()), Ok(vec![])] {
+        let mut state = radio_state();
+        crate::app::radio::begin(&mut state).unwrap();
+        let id = state.radio.status.id;
+        assert!(!crate::app::radio::prepare(&mut state, id, result));
+        assert_eq!(state.player.queue[0].id, 1);
+        assert_eq!(state.radio.status.state, RadioState::Failed);
+    }
+    let mut state = radio_state();
+    crate::app::radio::begin(&mut state).unwrap();
+    let id = state.radio.status.id;
+    assert!(!crate::app::radio::prepare(
+        &mut state,
+        id + 1,
+        Ok(vec![radio_hit(3, 0.9)])
+    ));
+    assert_eq!(state.radio.status.state, RadioState::Searching);
+    state.player.queue.push(test_track(9)); // A newer user queue must win.
+    assert!(!crate::app::radio::prepare(
+        &mut state,
+        id,
+        Ok(vec![radio_hit(3, 0.9)])
+    ));
+    assert_eq!(state.player.queue.last().unwrap().id, 9);
+    assert_eq!(state.radio.status.state, RadioState::Failed);
+}
+
+#[test]
+fn radio_rechecks_owner_and_requires_music_and_enabled_similarity() {
+    let mut state = radio_state();
+    state.similarity.settings.enabled = false;
+    assert!(crate::app::radio::begin(&mut state).is_err());
+    state.similarity.settings.enabled = true;
+    state.player.current = Some(crate::app::podcast_fixtures::episode_track(1));
+    assert!(crate::app::radio::begin(&mut state).is_err());
+    state.player.current = Some(test_track(1));
+    crate::app::radio::begin(&mut state).unwrap();
+    let id = state.radio.status.id;
+    assert!(crate::app::radio::begin(&mut state).is_err());
+    state.device_playback.active_device_id = Some("another".into());
+    assert!(!crate::app::radio::prepare(
+        &mut state,
+        id,
+        Ok(vec![radio_hit(3, 0.9)])
+    ));
+    assert_eq!(state.player.queue[0].id, 1);
+}
+
+#[test]
+fn radio_remote_start_requires_the_output_report_and_advancing_position() {
+    use crate::devices::PlaybackTrackExt as _;
+    use furumi_control_protocol::RadioState;
+    let mut state = radio_state();
+    crate::app::radio::begin(&mut state).unwrap();
+    let id = state.radio.status.id;
+    let mut snapshot = crate::devices::PlaybackSnapshot {
+        coordination: None,
+        device_id: "self".into(),
+        device_name: "Output".into(),
+        active: true,
+        updated_at_ms: 10,
+        state: crate::devices::PlaybackStateWire {
+            queue: vec![crate::devices::PlaybackTrack::from_track(&test_track(3))],
+            playing: true,
+            paused: false,
+            queue_pos: 0,
+            idle_since_ms: None,
+            position_secs: 0.0,
+            volume: 80,
+            shuffle: false,
+            repeat: crate::devices::PlaybackRepeat::Off,
+            playback_rate: None,
+        },
+    };
+    state
+        .device_playback
+        .remote
+        .insert("self".into(), snapshot.clone());
+    assert!(crate::app::radio::prepare(
+        &mut state,
+        id,
+        Ok(vec![radio_hit(3, 0.9)])
+    ));
+    crate::app::radio::remote_started(&mut state, &snapshot);
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    snapshot.state.position_secs = 0.1;
+    crate::app::radio::remote_started(&mut state, &snapshot);
+    assert_eq!(state.radio.status.state, RadioState::Starting); // Cached report.
+    snapshot.updated_at_ms = 11;
+    snapshot.device_id = "other".into();
+    crate::app::radio::remote_started(&mut state, &snapshot);
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    snapshot.device_id = "self".into();
+    snapshot
+        .state
+        .queue
+        .push(crate::devices::PlaybackTrack::from_track(&test_track(4)));
+    crate::app::radio::remote_started(&mut state, &snapshot);
+    assert_eq!(state.radio.status.state, RadioState::Starting); // Another queue.
+    snapshot.state.queue.pop();
+    crate::app::radio::remote_started(&mut state, &snapshot);
+    assert_eq!(state.radio.status.state, RadioState::Playing);
+}
+
 fn pending_fed_track(id: i64) -> TrackItem {
     crate::federation::pending_track(&crate::federation::FedTrack {
         item_id: format!("fed-{id}"),

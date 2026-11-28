@@ -10,11 +10,22 @@ use crate::library::models::{
 /// the playback engine, imports). Tasks never touch AppState directly.
 #[derive(Debug)]
 pub enum AppEvent {
+    Control(crate::control::Request),
+    RadioReady {
+        id: u64,
+        result: Result<Vec<super::state::SimilaritySearchHit>, String>,
+    },
     Lyrics(super::lyrics::Event),
     UpdateChecked(Result<Option<crate::updater::Update>, String>),
     UpdateProgress(String),
     UpdateInstalled(Result<(), String>),
     StatusMessage(String),
+    /// The local operation was recorded. Output confirmation arrives in a
+    /// separate DevicePlayback report from the owner.
+    RemoteCommandRecorded {
+        id: u64,
+        result: Result<(), String>,
+    },
     StatusVisualizationReady(crate::visualizer::status::Ready),
     /// A page of the artists list arrived (or failed).
     ArtistsLoaded(Result<ArtistsPage, String>),

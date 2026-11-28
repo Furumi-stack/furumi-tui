@@ -93,10 +93,16 @@ enum Command {
 pub struct Shared {
     position_ms: AtomicU64,
     paused: AtomicBool,
+    output_playing: AtomicBool,
     analysis: Arc<analyzer::AnalyzerShared>,
 }
 
 impl Shared {
+    /// Whether the audio worker currently has an unpaused source in its sink.
+    pub fn output_playing(&self) -> bool {
+        self.output_playing.load(Ordering::Relaxed)
+    }
+
     pub fn position(&self) -> Duration {
         Duration::from_millis(self.position_ms.load(Ordering::Relaxed))
     }
@@ -349,9 +355,6 @@ fn run(
                     shared
                         .position_ms
                         .store(position.as_millis() as u64, Ordering::Relaxed);
-                    shared
-                        .paused
-                        .store(out.player.is_paused(), Ordering::Relaxed);
                     let len = out.player.len();
                     if playing.track_loaded && len < last_len {
                         // The next (gapless) source starts at zero.
@@ -372,6 +375,16 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        // Publish the sink's state after applying the operation, including a
+        // stop or a gapless queue ending. The device heartbeat reads this.
+        let paused = output.as_ref().is_some_and(|out| out.player.is_paused());
+        shared.paused.store(paused, Ordering::Relaxed);
+        shared.output_playing.store(
+            playing.track_loaded
+                && !paused
+                && output.as_ref().is_some_and(|out| !out.player.empty()),
+            Ordering::Relaxed,
+        );
     }
 }
 

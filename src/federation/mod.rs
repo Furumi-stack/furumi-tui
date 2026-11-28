@@ -1731,7 +1731,6 @@ impl Federation {
             }
         }
         let service = self.service().await.ok()?;
-        tokio::fs::create_dir_all(&dir).await.ok()?;
         for owner in owners {
             let Ok(owner) = EndpointId::from_str(owner) else {
                 continue;
@@ -1744,7 +1743,19 @@ impl Federation {
             match fetched {
                 Ok(Ok(Some((bytes, extension)))) => {
                     let path = dir.join(format!("{stem}.{extension}"));
-                    if tokio::fs::write(&path, &bytes).await.is_ok() {
+                    // A cancelled on-demand lookup must never leave a partial
+                    // file that the next lookup would accept as cached art.
+                    let stored = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+                        use std::io::Write as _;
+                        let parent = path.parent().expect("cover has a directory");
+                        std::fs::create_dir_all(parent)?;
+                        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                        file.write_all(&bytes)?;
+                        file.persist(&path).map_err(|e| e.error)?;
+                        Ok(path)
+                    })
+                    .await;
+                    if let Ok(Ok(path)) = stored {
                         return Some(path.to_string_lossy().into_owned());
                     }
                 }

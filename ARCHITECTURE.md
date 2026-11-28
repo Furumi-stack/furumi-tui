@@ -261,6 +261,16 @@ Active-device leases and idle timing prevent stale snapshots from immediately
 taking control after a device reconnects. This provides practical coordination
 without introducing a central playback arbiter.
 
+A personal controller keeps its confirmed playback view separate from a
+pending SetState request. It sends one playback change at a time and resumes
+from the active output's latest report. Completion requires a newer heartbeat
+in the same ownership term with the requested effect. For a transport change
+both the playback state and the owner's output-playing flag must agree.
+Furumi obtains this flag from its audio worker. A write failure, change of
+owner or timeout ends the wait. The TUI and local control API expose the same
+pending state. The existing device-sync command and announcement carry all
+information used for this comparison.
+
 ## Local application architecture
 
 Inside one node, Furumi uses an event-driven state machine:
@@ -639,6 +649,27 @@ peer-selection layer can later be replaced by DHT routing without changing
 local storage or ranking.
 
 ## Persistence boundaries
+
+### Device-local control surfaces
+
+`control.rs` serves authenticated native clients on loopback only; its shared
+contract is independent of device-sync wire types. The OpenDeck plugin is
+one such client and owns presentation and navigation, never library or
+playback authority. Commands enter `AppEvent` and the ordinary playback
+transitions/effects. Trusted-device transfer and Jam restrictions remain
+owned by the existing runtime.
+
+The UI publishes in-memory snapshots through a latest-value channel; socket
+I/O, endpoint discovery writes and image preparation happen outside the
+interactive loop. Artwork references are opaque and restricted to the
+current cover. The control endpoint is an optional local adapter, not a
+coordinator or federation service, and losing it does not affect playback.
+
+An authenticated local spectrum subscription shares the same 31 bands
+sampled for the status visualizer. One bounded latest-value channel feeds
+all subscribers at up to 10 Hz during local output. A new stream epoch
+invalidates accumulated history across seeks, track changes and handoffs.
+The plugin composes the Infobar image locally.
 
 Furumi stores different kinds of state according to their lifetime:
 

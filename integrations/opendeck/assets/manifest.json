@@ -1,0 +1,42 @@
+{
+  "Name": "Furumi",
+  "Author": "Furumi contributors",
+  "Version": "0.1.0",
+  "Icon": "icon",
+  "Category": "Furumi",
+  "PropertyInspectorPath": "property-inspector.html",
+  "OS": [{ "Platform": "windows" }, { "Platform": "mac" }, { "Platform": "linux" }],
+  "CodePaths": {
+    "x86_64-pc-windows-msvc": "furumi-opendeck-x86_64-pc-windows-msvc.exe",
+    "x86_64-apple-darwin": "furumi-opendeck-x86_64-apple-darwin",
+    "aarch64-apple-darwin": "furumi-opendeck-aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu": "furumi-opendeck-x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu": "furumi-opendeck-aarch64-unknown-linux-gnu"
+  },
+  "CodePathWin": "furumi-opendeck-x86_64-pc-windows-msvc.exe",
+  "CodePathMac": "furumi-opendeck-aarch64-apple-darwin",
+  "CodePathLin": "furumi-opendeck-x86_64-unknown-linux-gnu",
+  "Actions": [
+    {
+      "UUID": "org.furumi.opendeck.cell",
+      "Name": "Furumi cell — fill the 8 Neo keys",
+      "Tooltip": "Place this action on all eight Neo keys. Position determines the function; the plugin switches player and device screens.",
+      "Icon": "icon",
+      "Controllers": ["Keypad"],
+      "PropertyInspectorPath": "property-inspector.html",
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true,
+      "States": [{ "Image": "icon", "ShowTitle": false }]
+    },
+    {
+      "UUID": "org.furumi.opendeck.infobar",
+      "Name": "Furumi now playing — Neo Infobar",
+      "Tooltip": "248×58 now playing, scrolling metadata, fixed time and a 6-pixel progress line. OpenDeck 2.14.2 Infobar controller.",
+      "Icon": "icon",
+      "Controllers": ["Infobar"],
+      "PropertyInspectorPath": "property-inspector.html",
+      "SupportedInMultiActions": false,
+      "States": [{ "Image": "icon", "ShowTitle": false }]
+    }
+  ]
+}

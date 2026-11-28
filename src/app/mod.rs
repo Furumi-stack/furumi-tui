@@ -1,6 +1,7 @@
 pub mod action;
 mod cmdline;
 pub mod command;
+pub(crate) mod control;
 mod enrichment;
 pub mod event;
 pub mod input;
@@ -9,6 +10,8 @@ pub(crate) mod lyrics;
 pub(crate) mod podcast_fixtures;
 pub(crate) mod podcast_runtime;
 pub(crate) mod popup;
+mod radio;
+mod remote_playback;
 pub mod state;
 pub mod update;
 
@@ -48,6 +51,7 @@ pub struct Runtime {
     pub jam: Arc<crate::jam::JamManager>,
     pub federation: Arc<crate::federation::Federation>,
     pub similarity: Arc<crate::similarity::Manager>,
+    pub radio_task: Option<tokio::task::JoinHandle<()>>,
     /// When the last Federation-tab status snapshot was requested.
     pub fed_status_at: Option<std::time::Instant>,
     /// Keeps the last successful local-data snapshot visible while a newer
@@ -468,6 +472,7 @@ pub async fn run(
         jam,
         federation,
         similarity,
+        radio_task: None,
         fed_status_at: None,
         local_library_stats_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         local_library_stats_refresh_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -523,6 +528,24 @@ pub async fn run(
     let mut visual_tick = tokio::time::interval(VISUALIZER_TICK_INTERVAL);
     visual_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut redraw = true;
+    let mut control_service = match crate::control::Service::start(
+        control::published(&state, 0),
+        runtime.event_tx.clone(),
+        runtime.library.clone(),
+        runtime.federation.clone(),
+    )
+    .await
+    {
+        Ok(service) => Some(service),
+        Err(error) => {
+            tracing::warn!(%error, "local control unavailable");
+            state.status_message = Some(format!("local control unavailable: {error}"));
+            None
+        }
+    };
+    let mut control_revision = 0u64;
+    let mut published_command = state.device_playback.control.status.clone();
+    let mut control_published_at = std::time::Instant::now();
 
     loop {
         let plain_text = match state.popup.as_ref() {
@@ -553,6 +576,7 @@ pub async fn run(
         }
 
         redraw = true;
+        let mut spectrum_sample_at = None;
         tokio::select! {
             maybe_event = input.next() => match maybe_event {
                 Some(Ok(event)) => {
@@ -563,10 +587,19 @@ pub async fn run(
                 None => state.should_quit = true,
             },
             Some(app_event) = event_rx.recv() => {
+                if matches!(&app_event, AppEvent::Player(
+                    player::PlayerEvent::Started
+                    | player::PlayerEvent::TrackFinished { .. }
+                    | player::PlayerEvent::Seeked { result: Ok(()), .. }
+                )) && let Some(service) = &mut control_service {
+                    service.spectrum.clear();
+                }
                 handle_app_event(&mut state, &mut runtime, app_event);
                 lyrics::refresh(&mut state, &runtime);
             },
             _ = tick.tick() => {
+                radio::tick(&mut state, &mut runtime);
+                remote_playback::tick(&mut state, std::time::Instant::now());
                 reconcile_personal_playback(&mut state, &mut runtime);
                 state.advance_spinner();
                 expire_quit_confirmation(&mut state);
@@ -579,7 +612,7 @@ pub async fn run(
                 maybe_prefetch_next(&mut state, &runtime);
                 push_media_update(&state, &mut runtime, false);
             }
-            _ = visual_tick.tick(), if state.visualizer.active || crate::visualizer::status::playing(&state) => {
+            at = visual_tick.tick(), if state.visualizer.active || crate::visualizer::status::playing(&state) => {
                 if state.visualizer.active {
                     sync_player_shared(&mut state, &runtime);
                 } else {
@@ -590,6 +623,7 @@ pub async fn run(
                     // meter once here and the new meter again on completion.
                     redraw = false;
                 }
+                spectrum_sample_at = Some(at.into_std());
                 sync_status_visualizer_target(&mut state, terminal.get_frame().area());
                 if !runtime.plain_text_mode {
                     runtime.status_visualizer.request(&state, runtime.event_tx.clone());
@@ -597,6 +631,24 @@ pub async fn run(
             }
         }
 
+        remote_playback::tick(&mut state, std::time::Instant::now());
+        if let Some(service) = &mut control_service {
+            control::publish_spectrum(
+                &mut service.spectrum,
+                &state,
+                spectrum_sample_at,
+                runtime.player_start_pending,
+                runtime.player.shared.output_playing(),
+            );
+            if control_published_at.elapsed() >= TICK_INTERVAL
+                || published_command != state.device_playback.control.status
+            {
+                control_revision = control_revision.wrapping_add(1);
+                published_command = state.device_playback.control.status.clone();
+                service.publish(control::published(&state, control_revision));
+                control_published_at = std::time::Instant::now();
+            }
+        }
         if state.should_quit {
             // A replacement must finish before the runtime/process is torn down.
             if state.updater.busy {
@@ -611,6 +663,12 @@ pub async fn run(
             }
             state.shutting_down = true;
             terminal.draw(|frame| ui::draw(frame, &state, &keymap))?;
+            if let Some(service) = control_service {
+                service.shutdown().await;
+            }
+            if let Some(task) = runtime.radio_task.take() {
+                task.abort();
+            }
             podcast_runtime::shutdown(&mut runtime).await;
             runtime.federation.shutdown().await;
             return Ok(());
@@ -885,14 +943,23 @@ pub(crate) fn become_control_device(
     state.device_playback.role = state::DevicePlaybackRole::Control;
     state.device_playback.active_device_id = Some(snapshot.device_id.clone());
     state.device_playback.active_device_name = Some(snapshot.device_name.clone());
-    state.device_playback.last_remote_snapshot = Some(snapshot.clone());
     state
         .device_playback
         .remote
         .insert(snapshot.device_id.clone(), snapshot.clone());
     apply_playback_state_to_ui(state, &snapshot.state, Some(runtime.library.as_ref()));
+    remote_playback::remember(state, &snapshot);
+    let name = snapshot.device_name.clone();
+    state.device_playback.last_remote_snapshot = Some(snapshot);
     extrapolate_control_position(state);
-    state.status_message = Some(format!("controlling {}", snapshot.device_name));
+    if state.status_message.is_none()
+        || state
+            .status_message
+            .as_ref()
+            .is_some_and(|s| s.starts_with("controlling ") || s == remote_playback::WAITING)
+    {
+        state.status_message = Some(format!("controlling {name}"));
+    }
 }
 
 pub(crate) fn become_active_device(state: &mut AppState, runtime: &mut Runtime, start_audio: bool) {
@@ -916,6 +983,15 @@ pub(crate) fn become_active_device(state: &mut AppState, runtime: &mut Runtime, 
 }
 
 pub(crate) fn transfer_active_to_this_device(state: &mut AppState, runtime: &mut Runtime) {
+    transfer_active_to_this_device_inner(state, runtime, false);
+}
+
+fn transfer_active_to_this_device_inner(
+    state: &mut AppState,
+    runtime: &mut Runtime,
+    preserve_pause: bool,
+) {
+    let paused = preserve_pause && state.player.paused;
     if let Err(error) = runtime
         .devices
         .claim_playback(&state.device_playback.self_device_id)
@@ -937,11 +1013,11 @@ pub(crate) fn transfer_active_to_this_device(state: &mut AppState, runtime: &mut
     }
     if state.player.current.is_some() {
         state.player.playing = true;
-        state.player.paused = false;
+        state.player.paused = paused;
     }
     become_active_device(state, runtime, false);
     if should_start && state.player.current.is_some() {
-        start_current_audio_from(state, runtime, remote_start(state), false);
+        start_current_audio_from(state, runtime, remote_start(state), paused);
         push_media_metadata(state, runtime);
         push_media_update(state, runtime, true);
     }
@@ -991,12 +1067,13 @@ pub(crate) fn transfer_active_to_remote_device(
         target_device_id.clone(),
         command.clone(),
         "device handoff",
+        None,
     );
     if let Some(previous) = previous_active_id
         && previous != target_device_id
         && previous != state.device_playback.self_device_id
     {
-        record_playback_command_async(runtime, previous, command.clone(), "device handoff");
+        record_playback_command_async(runtime, previous, command.clone(), "device handoff", None);
     }
     let snapshot = crate::devices::PlaybackSnapshot {
         coordination: None,
@@ -1027,10 +1104,15 @@ fn record_active_handoff(
         active_device_name: state.device_playback.self_device_name.clone(),
         state: playback_state_from_ui(state),
     };
-    record_playback_command_async(runtime, target, command, "device handoff");
+    record_playback_command_async(runtime, target, command, "device handoff", None);
 }
 
-fn record_control_playback_state(state: &mut AppState, runtime: &Runtime, seek: bool) {
+fn record_control_playback_state(
+    state: &mut AppState,
+    runtime: &Runtime,
+    seek: bool,
+    change: remote_playback::Change,
+) {
     if !state.device_playback.is_control() {
         return;
     }
@@ -1038,17 +1120,30 @@ fn record_control_playback_state(state: &mut AppState, runtime: &Runtime, seek: 
     let Some(target) = state.device_playback.active_device_id.clone() else {
         return;
     };
-    let command = crate::devices::PlaybackCommand::SetState {
-        state: playback_state_from_ui(state),
-        seek,
-    };
+    let desired = playback_state_from_ui(state);
     if state.device_playback.role == state::DevicePlaybackRole::Jam {
+        let command = crate::devices::PlaybackCommand::SetState {
+            state: desired,
+            seek,
+        };
         if let Err(err) = runtime.jam.submit_command(command) {
             state.status_message = Some(format!("Jam command failed: {err:#}"));
         }
         return;
     }
-    record_playback_command_async(runtime, target, command, "device command");
+    match remote_playback::begin(state, change, desired.clone(), std::time::Instant::now()) {
+        Ok(id) => record_playback_command_async(
+            runtime,
+            target,
+            crate::devices::PlaybackCommand::SetState {
+                state: desired,
+                seek,
+            },
+            "device command",
+            Some(id),
+        ),
+        Err(message) => state.status_message = Some(message.into()),
+    }
 }
 
 fn record_playback_command_async(
@@ -1056,6 +1151,7 @@ fn record_playback_command_async(
     target: String,
     command: crate::devices::PlaybackCommand,
     label: &'static str,
+    request_id: Option<u64>,
 ) {
     let devices = Arc::clone(&runtime.devices);
     let sync_devices = Arc::clone(&runtime.devices);
@@ -1070,8 +1166,17 @@ fn record_playback_command_async(
             devices.record_playback_command(&target_for_write, command)
         })
         .await;
+        let result = result
+            .map_err(|err| format!("{label} failed: {err}"))
+            .and_then(|result| result.map_err(|err| format!("{label} failed: {err:#}")));
+        if let Some(id) = request_id {
+            let _ = tx.send(AppEvent::RemoteCommandRecorded {
+                id,
+                result: result.clone(),
+            });
+        }
         match result {
-            Ok(Ok(())) => {
+            Ok(()) => {
                 request_urgent_device_sync_parts(
                     federation,
                     sync_devices,
@@ -1080,13 +1185,11 @@ fn record_playback_command_async(
                     requested,
                 );
             }
-            Ok(Err(err)) => {
-                tracing::warn!(%err, target, "recording playback command failed");
-                let _ = tx.send(AppEvent::StatusMessage(format!("{label} failed: {err:#}")));
-            }
             Err(err) => {
-                tracing::warn!(%err, target, "recording playback command task failed");
-                let _ = tx.send(AppEvent::StatusMessage(format!("{label} failed: {err}")));
+                tracing::warn!(%err, target, "recording playback command failed");
+                if request_id.is_none() {
+                    let _ = tx.send(AppEvent::StatusMessage(err));
+                }
             }
         }
     });
@@ -2136,44 +2239,61 @@ fn is_controlled_playback_effect(effect: &Effect) -> bool {
 }
 
 fn perform_control_playback_effect(state: &mut AppState, runtime: &mut Runtime, effect: Effect) {
+    use remote_playback::Change;
+    if state.device_playback.role == state::DevicePlaybackRole::Control
+        && let Err(reason) = remote_playback::available(state)
+    {
+        remote_playback::restore(state);
+        state.status_message = Some(reason.into());
+        return;
+    }
     let mut seek = false;
     let local_only_volume = state.device_playback.role == state::DevicePlaybackRole::Jam
         && matches!(effect, Effect::SetVolume(_));
-    match effect {
+    let change = match effect {
         Effect::PlayCurrent | Effect::PlayCurrentFromStart => {
             state.player.current = state.player.queue.get(state.player.queue_pos).cloned();
             state.player.playing = state.player.current.is_some();
             state.player.paused = false;
             state.player.position_secs = 0.0;
             seek = true;
+            Change::Start
         }
-        Effect::TogglePause => {}
+        Effect::TogglePause => Change::Transport,
         Effect::StopPlayback => {
             state.player.playing = false;
             state.player.current = None;
             state.player.paused = false;
             state.player.position_secs = 0.0;
+            Change::Transport
         }
         Effect::SeekBy(delta) => {
             state.player.position_secs = (state.player.position_secs + delta as f64).max(0.0);
+            if let Some(track) = &state.player.current
+                && track.duration_seconds > 0.0
+            {
+                state.player.position_secs = state.player.position_secs.min(track.duration_seconds);
+            }
             seek = true;
+            Change::Seek
         }
         Effect::SetVolume(volume) => {
             state.player.volume = volume.min(100);
-            save_app_settings(state);
+            if local_only_volume {
+                save_app_settings(state);
+            }
+            Change::Volume
         }
-        Effect::SetOptions
-        | Effect::RemoveQueueIndices { .. }
+        Effect::SetOptions => Change::Options,
+        Effect::RemoveQueueIndices { .. }
         | Effect::PlaybackQueueChanged
-        | Effect::QueueOrderChanged { .. }
-        | Effect::LoadListenHistory
-        | Effect::ChangeMusicDirectory { .. } => {}
-        _ => {}
-    }
+        | Effect::QueueOrderChanged { .. } => Change::Queue,
+        _ => return,
+    };
     if local_only_volume {
         return;
     }
-    record_control_playback_state(state, runtime, seek);
+    record_control_playback_state(state, runtime, seek, change);
 }
 
 fn clamp_settings_cursor(state: &mut AppState) {
@@ -3319,8 +3439,7 @@ fn reconcile_personal_playback(state: &mut AppState, runtime: &mut Runtime) {
         let _ = runtime.devices.playback_tick(false, false);
         return;
     }
-    let playing =
-        state.device_playback.is_audio_owner() && state.player.playing && !state.player.paused;
+    let playing = state.device_playback.is_audio_owner() && runtime.player.shared.output_playing();
     let owner = match runtime.devices.playback_tick(true, playing) {
         Ok(owner) => owner,
         Err(error) => {
@@ -3343,11 +3462,14 @@ fn reconcile_personal_playback(state: &mut AppState, runtime: &mut Runtime) {
         if !state.device_playback.is_audio_owner() {
             become_active_device(state, runtime, true);
         }
-    } else if let Some(snapshot) = state.device_playback.remote.get(&owner).cloned() {
-        if state.device_playback.last_remote_snapshot.as_ref() != Some(&snapshot)
-            || state.device_playback.is_audio_owner()
+    } else if let Some(snapshot) = state.device_playback.remote.get(&owner) {
+        let waiting = state.device_playback.control.busy()
+            && state.device_playback.active_device_id.as_ref() == Some(&owner);
+        if !waiting
+            && (state.device_playback.last_remote_snapshot.as_ref() != Some(snapshot)
+                || state.device_playback.is_audio_owner())
         {
-            become_control_device(state, runtime, snapshot);
+            become_control_device(state, runtime, snapshot.clone());
         }
     } else {
         runtime.player.set_playback_allowed(false);
@@ -3367,6 +3489,15 @@ fn handle_device_playback_snapshot(
     if snapshot.device_id == state.device_playback.self_device_id {
         return;
     }
+    // Concurrent sync workers can enqueue reports in a different order
+    // from the one in which DeviceSync accepted their heartbeats.
+    if let Some(previous) = state.device_playback.remote.get(&snapshot.device_id)
+        && let (Some(old), Some(new)) = (&previous.coordination, &snapshot.coordination)
+        && (&new.claim, new.heartbeat) <= (&old.claim, old.heartbeat)
+    {
+        return;
+    }
+    remote_playback::observe(state, &snapshot, std::time::Instant::now());
     state
         .device_playback
         .remote
@@ -3540,6 +3671,8 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
         return;
     };
     match event {
+        AppEvent::Control(request) => control::dispatch(state, runtime, request),
+        AppEvent::RadioReady { id, result } => radio::ready(state, runtime, id, result),
         AppEvent::Lyrics(event) => lyrics::handle_event(state, event),
         // Folded in by podcast_runtime::handle_event above.
         AppEvent::PodcastStoreOpened(_)
@@ -3597,6 +3730,9 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
             state.status_message = Some(state.updater.message.clone());
         }
         AppEvent::StatusMessage(message) => state.status_message = Some(message),
+        AppEvent::RemoteCommandRecorded { id, result } => {
+            remote_playback::recorded(state, id, result)
+        }
         AppEvent::ListenHistoryLoaded(result) => {
             state.listen_history = Some(match result {
                 Ok(entries) => state::Loadable::Ready(entries),
@@ -3705,6 +3841,7 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
             state.federation.devices = Some(runtime.devices.status());
         }
         AppEvent::DevicePlayback(snapshot) => {
+            radio::remote_started(state, &snapshot);
             handle_device_playback_snapshot(state, runtime, snapshot);
         }
         AppEvent::PlaybackCommand { .. }
@@ -3755,6 +3892,7 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
             }
         }
         AppEvent::JamPlayback(snapshot) => {
+            radio::remote_started(state, &snapshot);
             let local_volume = state.player.volume;
             become_control_device(state, runtime, snapshot);
             state.device_playback.role = state::DevicePlaybackRole::Jam;
@@ -4296,6 +4434,7 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
         }
         AppEvent::Player(player::PlayerEvent::Started) => {
             runtime.player_start_pending = false;
+            radio::started(state);
             state.lyrics.refresh_local();
         }
         AppEvent::Player(player::PlayerEvent::TrackFinished { has_next }) => {
@@ -4344,6 +4483,7 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
             }
         }
         AppEvent::Player(player::PlayerEvent::Failed(message)) => {
+            radio::failed(state, &message);
             podcast_runtime::player_failed(runtime);
             runtime.player_start_pending = false;
             tracing::error!(%message, "playback failed");
@@ -4554,16 +4694,16 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
                 MediaCommand::Next => action::Action::NextTrack,
                 MediaCommand::Previous => action::Action::PrevTrack,
                 MediaCommand::Stop => {
+                    if state.device_playback.is_control() {
+                        perform_effect(state, runtime, Effect::StopPlayback);
+                        return;
+                    }
                     runtime.player_start_pending = false;
                     state.player.playing = false;
                     state.player.paused = false;
                     state.player.current = None;
-                    if state.device_playback.is_control() {
-                        record_control_playback_state(state, runtime, false);
-                    } else {
-                        runtime.player.stop();
-                        push_media_update(state, runtime, true);
-                    }
+                    runtime.player.stop();
+                    push_media_update(state, runtime, true);
                     return;
                 }
             };

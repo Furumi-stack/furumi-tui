@@ -1,0 +1,310 @@
+{
+  "width": 768,
+  "height": 384,
+  "tile_size": 96,
+  "columns": 8,
+  "icons": [
+    {
+      "name": "Previous",
+      "index": 0,
+      "x": 0,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Play",
+      "index": 1,
+      "x": 96,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Pause",
+      "index": 2,
+      "x": 192,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Next",
+      "index": 3,
+      "x": 288,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Repeat",
+      "index": 4,
+      "x": 384,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "RepeatOne",
+      "index": 5,
+      "x": 480,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Shuffle",
+      "index": 6,
+      "x": 576,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Back",
+      "index": 7,
+      "x": 672,
+      "y": 0,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "SeekBack",
+      "index": 8,
+      "x": 0,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "SeekForward",
+      "index": 9,
+      "x": 96,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Radio",
+      "index": 10,
+      "x": 192,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Devices",
+      "index": 11,
+      "x": 288,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "NextPage",
+      "index": 12,
+      "x": 384,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Album",
+      "index": 13,
+      "x": 480,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Check",
+      "index": 14,
+      "x": 576,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Unavailable",
+      "index": 15,
+      "x": 672,
+      "y": 96,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "CoverFrame",
+      "index": 16,
+      "x": 0,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "EnabledFrame",
+      "index": 17,
+      "x": 96,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner0",
+      "index": 18,
+      "x": 192,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner1",
+      "index": 19,
+      "x": 288,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner2",
+      "index": 20,
+      "x": 384,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner3",
+      "index": 21,
+      "x": 480,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner4",
+      "index": 22,
+      "x": 576,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner5",
+      "index": 23,
+      "x": 672,
+      "y": 192,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner6",
+      "index": 24,
+      "x": 0,
+      "y": 288,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner7",
+      "index": 25,
+      "x": 96,
+      "y": 288,
+      "width": 96,
+      "height": 96
+    }
+  ],
+  "sources": [
+    {
+      "file": "phosphor-fill/caret-left.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/caret-left-fill.svg",
+      "sha256": "a6300d93ee3016043fe02af787421093bedd301a0da992337d07b16404e65fa5"
+    },
+    {
+      "file": "phosphor-fill/caret-right.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/caret-right-fill.svg",
+      "sha256": "c62278a701f1e4c08f424ce4b5cac69c8adb23b496dae489d5545ea7e6c019ef"
+    },
+    {
+      "file": "phosphor-fill/check.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/check-fill.svg",
+      "sha256": "d114007dc371976dc3e8f4ebc59c5aef429fae59ae58d56acdf231a52b4700be"
+    },
+    {
+      "file": "phosphor-fill/devices.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/devices-fill.svg",
+      "sha256": "9198a600c051f27d61947e0d4558eb680f10fd0ff21147ce719c1cb0180c007f"
+    },
+    {
+      "file": "phosphor-fill/fast-forward.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/fast-forward-fill.svg",
+      "sha256": "8be39d806d46384a635c53ffef51e9c19f91fcbb54901fc52c59ee290edbaf8b"
+    },
+    {
+      "file": "phosphor-fill/music-note-simple.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/music-note-simple-fill.svg",
+      "sha256": "929c4c4c0c3213c914e59e54d261f020310fc77cb19776626f199db26fd7d81a"
+    },
+    {
+      "file": "phosphor-fill/pause.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/pause-fill.svg",
+      "sha256": "156d3cdfa5cea803caec50b35f49bc635070c8bd84e7fe78df94b025017ccee1"
+    },
+    {
+      "file": "phosphor-fill/play.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/play-fill.svg",
+      "sha256": "6d2a75bc5700a68dec50516ebae121c307807e4e6fcca5c863e5b4af006df880"
+    },
+    {
+      "file": "phosphor-fill/prohibit.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/prohibit-fill.svg",
+      "sha256": "f4082e6bde36411618d4da65fe087cd3b746bb0e8070fec3d2e11b5aee059675"
+    },
+    {
+      "file": "phosphor-fill/radio.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/radio-fill.svg",
+      "sha256": "7dda166865035ef1b9f38e667b54ae65add809f0fba7791961290fd566b2c68c"
+    },
+    {
+      "file": "phosphor-fill/repeat-once.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/repeat-once-fill.svg",
+      "sha256": "6fe280758047324c9a7bc55b4b8291b5dca76082cc444351f52a650751d6a41c"
+    },
+    {
+      "file": "phosphor-fill/repeat.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/repeat-fill.svg",
+      "sha256": "0ccdc4397cd7c1e528c571d6ba3fb6764043d791b3de0ac86c6eaf5edb3a8ce6"
+    },
+    {
+      "file": "phosphor-fill/rewind.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/rewind-fill.svg",
+      "sha256": "beb5b9c00dcf99c2c7f0849ab17fe25ef4f1893aa02c71fb9876be0df743408d"
+    },
+    {
+      "file": "phosphor-fill/shuffle.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/shuffle-fill.svg",
+      "sha256": "4e3b3d19192ae67ae051e06767e42f69cfb1f33c90c1c39d6387fe3ca55aa164"
+    },
+    {
+      "file": "phosphor-fill/skip-back.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/skip-back-fill.svg",
+      "sha256": "65a2d664196ad28fff7288ed7a1870f508fdb922334ad1a49c54586dae7592d7"
+    },
+    {
+      "file": "phosphor-fill/skip-forward.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/skip-forward-fill.svg",
+      "sha256": "2f13f5cbeab47627d30782e7942001e7f80f7da993df053d3be2b8c6cb737ae2"
+    },
+    {
+      "file": "phosphor-fill/spinner-gap.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/spinner-gap-fill.svg",
+      "sha256": "6b13c6fe3926cfddf637e50ee92bc1d592369ee1d16e9e8b18e81fa3bc1ffbe8"
+    },
+    {
+      "file": "phosphor-fill/vinyl-record.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/vinyl-record-fill.svg",
+      "sha256": "92552f12cb4dd696977bd7fe04e2a7d35f57fb5e265de8091a817d45433e2296"
+    }
+  ],
+  "license": "MIT",
+  "license_file": "../PHOSPHOR-LICENSE.txt"
+}

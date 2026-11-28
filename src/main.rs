@@ -1,6 +1,7 @@
 mod app;
 mod art;
 mod config;
+mod control;
 mod devices;
 mod federation;
 mod jam;
@@ -30,6 +31,8 @@ Furumi — federated terminal music player
 
 Usage:
   furumi [OPTION]
+  furumi ctl <status|devices|watch|play-pause|next|previous|seek|volume-up|volume-down|transfer|shuffle|repeat|radio> [ARG]
+  furumi ctl artwork [--federation] [--output FILE.png]
 
 Options:
   -h, --help       Show this help
@@ -44,6 +47,17 @@ tmux:
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "ctl") {
+        let args: Vec<_> = args
+            .iter()
+            .skip(2)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(control::cli(&args));
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{HELP}");
         return Ok(());

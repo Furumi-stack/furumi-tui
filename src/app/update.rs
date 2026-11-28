@@ -167,6 +167,29 @@ pub enum Effect {
 }
 
 pub fn update(state: &mut AppState, action: Action) -> Option<Effect> {
+    if matches!(
+        action,
+        Action::PlayPause
+            | Action::NextTrack
+            | Action::PrevTrack
+            | Action::SeekForward { .. }
+            | Action::SeekBackward { .. }
+            | Action::VolumeUp
+            | Action::VolumeDown
+            | Action::CycleRepeat
+            | Action::ToggleShuffle
+            | Action::ClearQueue
+            | Action::RemoveFromQueue
+            | Action::MoveQueueUp
+            | Action::MoveQueueDown
+            | Action::QueueAddNext
+            | Action::QueueAddLast
+            | Action::RestartEpisode
+    ) && let Err(reason) = super::remote_playback::available(state)
+    {
+        state.status_message = Some(reason.into());
+        return None;
+    }
     // Any action other than a second Quit press disarms the confirmation.
     let quit_armed = state
         .quit_armed_until
