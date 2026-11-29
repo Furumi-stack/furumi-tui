@@ -30,6 +30,7 @@ const specs = [
   ['Unavailable', 'prohibit', 20, 80, 13],
   ['Heart', 'heart', 56, 48, 48, 'regular'],
   ['HeartFill', 'heart', 56, 48, 48],
+  ['Sparkle', 'sparkle', 56, 48, 48],
   ['CoverFrame', null, 0, 0, 0],
   ['EnabledFrame', null, 0, 0, 0],
 ];

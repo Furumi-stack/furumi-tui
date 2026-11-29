@@ -51,6 +51,7 @@ pub fn fixture() -> Snapshot {
         radio: Radio::default(),
         remote_command: Some(Default::default()),
         spectrum_supported: false,
+        liked_radio_supported: true,
         track: Some(Track {
             key: "preview-track".into(),
             title: "Midnight City".into(),
@@ -398,6 +399,28 @@ pub fn write(directory: &Path) -> Result<()> {
         image::imageops::overlay(&mut hearts, &key, 16 + index as i64 * 112, 28);
     }
     hearts.save(directory.join("heart-states.png"))?;
+    let mut widgets = RgbImage::from_pixel(280, 6 * 98 + 8, Rgb([24, 27, 32]));
+    for (index, (label, message, countdown)) in [
+        ("Functions", "Choose a function", None),
+        ("Choosing", "Choosing track…", None),
+        ("Preview / 2 seconds", "Midnight City · M83", Some(1.0)),
+        ("Preview / 1 second", "Midnight City · M83", Some(0.5)),
+        ("Searching", "Finding similar…", None),
+        ("Error", "Like a track first", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 8 + index as i32 * 98;
+        render::preview_label(&mut widgets, label, 16, y, 248);
+        let age = countdown.map_or(Duration::ZERO, |remaining| {
+            crate::liked_radio::PREVIEW_TIME.mul_f32(1.0 - remaining)
+        });
+        let bar = render::message_bar(message, countdown, Role::Active, false, age);
+        bar.save(directory.join(format!("liked-radio-widget-{index}.png")))?;
+        image::imageops::overlay(&mut widgets, &bar, 16, i64::from(y + 24));
+    }
+    widgets.save(directory.join("liked-radio-widgets.png"))?;
     infobar_backgrounds(directory)?;
     let mut covers = RgbImage::from_pixel(856, 168, Rgb([24, 27, 32]));
     render::preview_label(

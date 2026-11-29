@@ -474,7 +474,7 @@ fn radio_keeps_queue_until_collection_finishes_and_waits_for_audio_start() {
     use furumi_control_protocol::RadioState;
     let mut state = radio_state();
     let before: Vec<_> = state.player.queue.iter().map(|track| track.id).collect();
-    crate::app::radio::begin(&mut state).unwrap();
+    crate::app::radio::begin(&mut state, None, "radio".into()).unwrap();
     let id = state.radio.status.id;
     assert_eq!(state.radio.status.state, RadioState::Searching);
     assert_eq!(
@@ -502,18 +502,90 @@ fn radio_keeps_queue_until_collection_finishes_and_waits_for_audio_start() {
 }
 
 #[test]
+fn liked_radio_uses_the_selected_seed_from_idle_and_waits_for_playback() {
+    use crate::app::radio;
+    use furumi_control_protocol::RadioState;
+    let mut state = radio_state();
+    state.player.current = None;
+    state.player.playing = false;
+    state.player.queue.clear();
+    radio::begin(&mut state, test_track(3).content_id, "from-idle".into()).unwrap();
+    let id = state.radio.status.id;
+    assert!(state.player.current.is_none());
+    assert!(state.player.queue.is_empty());
+    assert_eq!(state.radio.status.request_id.as_deref(), Some("from-idle"));
+    assert!(radio::prepare(
+        &mut state,
+        id,
+        Ok(vec![radio_hit(3, 0.99), radio_hit(4, 0.85)])
+    ));
+    assert_eq!(
+        state
+            .player
+            .queue
+            .iter()
+            .map(|track| track.id)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    assert!(!radio::supersede(&mut state, "from-idle"));
+    radio::started(&mut state);
+    assert_eq!(state.radio.status.state, RadioState::Starting);
+    state.player.current = Some(test_track(4));
+    state.player.playing = true;
+    radio::started(&mut state);
+    assert_eq!(state.radio.status.state, RadioState::Playing);
+}
+
+#[test]
+fn reroll_only_supersedes_the_matching_liked_search_and_preserves_newer_playback() {
+    use crate::app::radio;
+    let mut state = radio_state();
+    radio::begin(&mut state, None, "regular".into()).unwrap();
+    assert!(!radio::supersede(&mut state, "regular"));
+
+    let mut state = radio_state();
+    radio::begin(&mut state, test_track(3).content_id, "first".into()).unwrap();
+    let first = state.radio.status.id;
+    assert!(!radio::supersede(&mut state, "another-client"));
+    assert!(radio::supersede(&mut state, "first"));
+    assert!(!radio::prepare(
+        &mut state,
+        first,
+        Ok(vec![radio_hit(4, 0.9)])
+    ));
+    radio::begin(&mut state, test_track(6).content_id, "second".into()).unwrap();
+    let second = state.radio.status.id;
+    assert!(!radio::prepare(
+        &mut state,
+        first,
+        Ok(vec![radio_hit(5, 0.9)])
+    ));
+    assert_eq!(state.player.current.as_ref().unwrap().id, 1);
+    state.player.current = Some(test_track(2));
+    assert!(!radio::prepare(
+        &mut state,
+        second,
+        Ok(vec![radio_hit(7, 0.9)])
+    ));
+    assert_eq!(state.player.current.unwrap().id, 2);
+    assert_eq!(state.player.queue.len(), 2);
+}
+
+#[test]
 fn radio_errors_empty_matches_and_stale_results_preserve_the_existing_queue() {
     use furumi_control_protocol::RadioState;
     for result in [Err("peer error".into()), Ok(vec![])] {
         let mut state = radio_state();
-        crate::app::radio::begin(&mut state).unwrap();
+        crate::app::radio::begin(&mut state, None, "radio".into()).unwrap();
         let id = state.radio.status.id;
         assert!(!crate::app::radio::prepare(&mut state, id, result));
         assert_eq!(state.player.queue[0].id, 1);
         assert_eq!(state.radio.status.state, RadioState::Failed);
     }
     let mut state = radio_state();
-    crate::app::radio::begin(&mut state).unwrap();
+    crate::app::radio::begin(&mut state, None, "radio".into()).unwrap();
     let id = state.radio.status.id;
     assert!(!crate::app::radio::prepare(
         &mut state,
@@ -535,14 +607,14 @@ fn radio_errors_empty_matches_and_stale_results_preserve_the_existing_queue() {
 fn radio_rechecks_owner_and_requires_music_and_enabled_similarity() {
     let mut state = radio_state();
     state.similarity.settings.enabled = false;
-    assert!(crate::app::radio::begin(&mut state).is_err());
+    assert!(crate::app::radio::begin(&mut state, None, "radio".into()).is_err());
     state.similarity.settings.enabled = true;
     state.player.current = Some(crate::app::podcast_fixtures::episode_track(1));
-    assert!(crate::app::radio::begin(&mut state).is_err());
+    assert!(crate::app::radio::begin(&mut state, None, "radio".into()).is_err());
     state.player.current = Some(test_track(1));
-    crate::app::radio::begin(&mut state).unwrap();
+    crate::app::radio::begin(&mut state, None, "radio".into()).unwrap();
     let id = state.radio.status.id;
-    assert!(crate::app::radio::begin(&mut state).is_err());
+    assert!(crate::app::radio::begin(&mut state, None, "radio".into()).is_err());
     state.device_playback.active_device_id = Some("another".into());
     assert!(!crate::app::radio::prepare(
         &mut state,
@@ -557,7 +629,7 @@ fn radio_remote_start_requires_the_output_report_and_advancing_position() {
     use crate::devices::PlaybackTrackExt as _;
     use furumi_control_protocol::RadioState;
     let mut state = radio_state();
-    crate::app::radio::begin(&mut state).unwrap();
+    crate::app::radio::begin(&mut state, None, "radio".into()).unwrap();
     let id = state.radio.status.id;
     let mut snapshot = crate::devices::PlaybackSnapshot {
         coordination: None,

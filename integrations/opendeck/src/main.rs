@@ -4,6 +4,7 @@ mod client;
 mod heart;
 mod host;
 mod icons;
+mod liked_radio;
 mod model;
 mod preview;
 mod profile_upgrade;
@@ -77,6 +78,11 @@ impl Surface {
         self.sequence += 1;
         let kind = if matches!(command, Command::Artwork { .. }) {
             "art"
+        } else if matches!(
+            command,
+            Command::PickLikedRadioSeed { .. } | Command::StartLikedRadio { .. }
+        ) {
+            "likedradio"
         } else if matches!(command, Command::SetLiked { .. }) {
             "like"
         } else {
@@ -95,6 +101,7 @@ impl Surface {
         for deck in self.decks.values_mut() {
             deck.presses.clear();
             deck.heart = None;
+            deck.liked_radio = None;
             deck.pending = None;
             deck.radio = None;
             deck.remote = RemoteGate::default();
@@ -205,6 +212,9 @@ impl Surface {
             "willDisappear" => {
                 if let Some(instance) = self.instances.remove(&event.context) {
                     if let Some(deck) = self.decks.get_mut(&instance.device) {
+                        if instance.slot == Some(3) || instance.slot.is_none() {
+                            deck.liked_radio = None;
+                        }
                         deck.presses.remove(&event.context);
                         if instance.slot == Some(0)
                             && deck
@@ -243,6 +253,25 @@ impl Surface {
                 let instance = self.instances.get(&event.context)?.clone();
                 let deck = self.decks.get_mut(&instance.device)?;
                 let binding = deck.presses.remove(&event.context)?;
+                if binding == model::Binding::Command(Command::StartRadio)
+                    && self.decks.values().any(|d| {
+                        d.liked_radio
+                            .as_ref()
+                            .is_some_and(|a| !matches!(a.phase, liked_radio::Phase::Failed(_)))
+                            || d.heart.as_ref().is_some_and(|h| {
+                                matches!(h.phase, heart::Phase::Waiting(..) | heart::Phase::Sending)
+                            })
+                    })
+                {
+                    return None;
+                }
+                let deck = self.decks.get_mut(&instance.device)?;
+                if binding == model::Binding::LikedRadio {
+                    return self.pick_liked_radio(&instance.device, Instant::now());
+                }
+                if !matches!(binding, model::Binding::Disabled) {
+                    deck.liked_radio = None;
+                }
                 if matches!(binding, model::Binding::Heart { .. })
                     && self.decks.values().any(|d| {
                         d.heart.as_ref().is_some_and(|h| {
@@ -294,6 +323,151 @@ impl Surface {
                 Some(message)
             }
             _ => None,
+        }
+    }
+
+    fn pick_liked_radio(&mut self, device: &str, now: Instant) -> Option<ClientMessage> {
+        if self.decks.values().any(|d| {
+            d.radio.is_some()
+                || d.heart.as_ref().is_some_and(|h| {
+                    matches!(h.phase, heart::Phase::Waiting(..) | heart::Phase::Sending)
+                })
+        }) {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let owner = snapshot.active_device_id.clone();
+        let deck = self.decks.get_mut(device)?;
+        if deck.binding(3, Some(snapshot)) != model::Binding::LikedRadio {
+            return None;
+        }
+        deck.heart = None;
+        let old = deck.liked_radio.take();
+        let exclude = old.as_ref().and_then(|a| a.last_key.clone());
+        let replace_request_id = old.as_ref().and_then(|a| match &a.phase {
+            liked_radio::Phase::Starting { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        let (id, message) = self.request(Command::PickLikedRadioSeed {
+            exclude: exclude.clone(),
+            replace_request_id,
+        });
+        self.decks.get_mut(device)?.liked_radio = Some(liked_radio::Attempt {
+            shown: false,
+            widget_since: now,
+            phase: liked_radio::Phase::Picking { id, since: now },
+            last_key: exclude,
+            owner,
+        });
+        self.keys_dirty = true;
+        Some(message)
+    }
+
+    fn liked_radio_tick(&mut self, now: Instant) -> Vec<ClientMessage> {
+        let mut due = Vec::new();
+        for (device, deck) in &mut self.decks {
+            let Some(attempt) = deck.liked_radio.as_mut() else {
+                continue;
+            };
+            let visible = self
+                .instances
+                .values()
+                .any(|i| &i.device == device && i.slot == Some(3))
+                && self
+                    .instances
+                    .values()
+                    .any(|i| &i.device == device && i.slot.is_none());
+            if !visible
+                || !matches!(deck.screen, model::Screen::Functions)
+                || self
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|s| !s.liked_radio_supported || s.active_device_id != attempt.owner)
+                || now.saturating_duration_since(self.snapshot_at) > Duration::from_secs(3)
+            {
+                deck.liked_radio = None;
+                self.keys_dirty = true;
+                continue;
+            }
+            if let liked_radio::Phase::Starting { id, .. } = &attempt.phase
+                && let Some(snapshot) = &self.snapshot
+                && snapshot.radio.request_id.as_deref() == Some(id)
+            {
+                match snapshot.radio.state {
+                    furumi_control_protocol::RadioState::Playing => {
+                        deck.liked_radio = None;
+                        deck.screen = model::Screen::Player;
+                        self.keys_dirty = true;
+                        continue;
+                    }
+                    furumi_control_protocol::RadioState::Failed => {
+                        attempt.widget_since = now;
+                        attempt.phase = liked_radio::Phase::Failed(
+                            snapshot
+                                .radio
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "Liked radio failed".into()),
+                        );
+                        self.keys_dirty = true;
+                    }
+                    _ => {}
+                }
+            }
+            if attempt.timed_out(now) {
+                attempt.phase = liked_radio::Phase::Failed("Liked radio timed out".into());
+                attempt.widget_since = now;
+                self.keys_dirty = true;
+            }
+            let held_action = deck
+                .presses
+                .values()
+                .any(|binding| *binding != model::Binding::Disabled);
+            if !held_action && let Some(seed) = attempt.preview_due(now) {
+                due.push((device.clone(), seed.key.clone()));
+            }
+        }
+        let mut messages = Vec::new();
+        for (device, seed_key) in due {
+            if self.remote.waiting(self.snapshot.as_ref()) {
+                if let Some(a) = self
+                    .decks
+                    .get_mut(&device)
+                    .and_then(|d| d.liked_radio.as_mut())
+                {
+                    a.phase = liked_radio::Phase::Failed("Playback command pending".into());
+                    a.widget_since = now;
+                }
+                continue;
+            }
+            let (id, message) = self.request(Command::StartLikedRadio { seed_key });
+            if let Some(attempt) = self
+                .decks
+                .get_mut(&device)
+                .and_then(|d| d.liked_radio.as_mut())
+            {
+                attempt.phase = liked_radio::Phase::Starting { id, since: now };
+                attempt.widget_since = now;
+                messages.push(message);
+            }
+        }
+        messages
+    }
+
+    fn infobar_emitted(&mut self, context: &str, now: Instant) {
+        let Some(instance) = self.instances.get(context).filter(|i| i.slot.is_none()) else {
+            return;
+        };
+        if let Some(attempt) = self
+            .decks
+            .get_mut(&instance.device)
+            .and_then(|d| d.liked_radio.as_mut())
+            && !attempt.shown
+            && let liked_radio::Phase::Preview { since, .. } = &mut attempt.phase
+        {
+            *since = now;
+            attempt.widget_since = now;
+            attempt.shown = true;
         }
     }
 
@@ -387,6 +561,23 @@ impl Surface {
             client::Update::Message(message) => *message,
         };
         match message {
+            ServerMessage::LikedRadioSeed { id, seed } => {
+                for deck in self.decks.values_mut() {
+                    if let Some(a) = deck.liked_radio.as_mut()
+                        && matches!(&a.phase,liked_radio::Phase::Picking{id:request,..} if request==&id)
+                    {
+                        a.last_key = Some(seed.key.clone());
+                        a.shown = false;
+                        a.widget_since = Instant::now();
+                        a.phase = liked_radio::Phase::Preview {
+                            seed: seed.clone(),
+                            since: Instant::now(),
+                        };
+                        self.keys_dirty = true;
+                        break;
+                    }
+                }
+            }
             ServerMessage::Snapshot { snapshot } => {
                 let snapshot = *snapshot;
                 if snapshot.api_version != API_VERSION {
@@ -441,6 +632,24 @@ impl Surface {
                 accepted,
                 error,
             } => {
+                let mut liked_match = false;
+                for deck in self.decks.values_mut() {
+                    if let Some(a) = deck.liked_radio.as_mut()
+                        && a.request_id() == Some(id.as_str())
+                    {
+                        liked_match = true;
+                        if !accepted {
+                            a.phase = liked_radio::Phase::Failed(
+                                error.clone().unwrap_or_else(|| "Liked radio failed".into()),
+                            );
+                            a.widget_since = Instant::now();
+                            self.keys_dirty = true;
+                        }
+                    }
+                }
+                if liked_match || id.contains("-likedradio-") {
+                    return None;
+                }
                 if self.finish_heart(&id, accepted, error.as_deref()) {
                     return None;
                 }
@@ -571,7 +780,7 @@ impl Surface {
         let mut messages = Vec::new();
         let now = Instant::now();
         for instance in self.instances.values() {
-            let Some(deck) = self.decks.get(&instance.device) else {
+            let Some(deck) = self.decks.get_mut(&instance.device) else {
                 continue;
             };
             let image = match instance.slot {
@@ -607,7 +816,11 @@ impl Surface {
                 ),
             };
             let raw = image.as_raw();
-            if self.sent.get(&instance.context) == Some(raw) {
+            let first_preview = instance.slot.is_none()
+                && deck.liked_radio.as_ref().is_some_and(|a| {
+                    !a.shown && matches!(a.phase, liked_radio::Phase::Preview { .. })
+                });
+            if self.sent.get(&instance.context) == Some(raw) && !first_preview {
                 continue;
             }
             self.sent.insert(instance.context.clone(), raw.clone());
@@ -630,6 +843,7 @@ fn key_state_changed(a: &Snapshot, b: &Snapshot) -> bool {
         || a.remote_command != b.remote_command
         || a.track != b.track
         || a.devices != b.devices
+        || a.liked_radio_supported != b.liked_radio_supported
 }
 
 #[tokio::main]
@@ -759,11 +973,13 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
             let artwork = surface.artwork_request(Instant::now());
             let spectrum = surface.spectrum_request();
             let hearts = surface.heart_tick(Instant::now());
+            let liked_radio = surface.liked_radio_tick(Instant::now());
             for command in command
                 .into_iter()
                 .chain(artwork)
                 .chain(spectrum)
                 .chain(hearts)
+                .chain(liked_radio)
             {
                 if let Err(error) = command_tx.try_send(command) {
                     match error.into_inner() {
@@ -772,6 +988,19 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                             continue;
                         }
                         ClientMessage::Command { id, .. } => {
+                            if id.contains("-likedradio-") {
+                                for deck in surface.decks.values_mut() {
+                                    if let Some(a) = deck.liked_radio.as_mut()
+                                        && a.request_id() == Some(id.as_str())
+                                    {
+                                        a.phase =
+                                            liked_radio::Phase::Failed("Command not sent".into());
+                                        a.widget_since = Instant::now();
+                                    }
+                                }
+                                surface.keys_dirty = true;
+                                continue;
+                            }
                             if surface.finish_heart(&id, false, Some("Command not sent")) {
                                 continue;
                             }
@@ -805,6 +1034,9 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                     host.send(Message::text(serde_json::to_string(&message)?)),
                 )
                 .await??;
+                if let Some(context) = message["context"].as_str() {
+                    surface.infobar_emitted(context, Instant::now());
+                }
             }
         }
         Ok(())
@@ -832,6 +1064,295 @@ mod tests {
         surface.update(snapshot_update(snapshot));
         surface.host_event(serde_json::from_value(json!({"event":"willAppear","action":host::INFOBAR,"context":"infobar","device":"deck-1","payload":{"controller":"Infobar","coordinates":{"row":0,"column":0}}})).unwrap());
         surface
+    }
+
+    fn liked_surface() -> Surface {
+        let mut surface = spectrum_surface();
+        surface.host_event(event("willAppear", 0));
+        surface.host_event(event("willAppear", 3));
+        surface.host_event(event("keyDown", 0));
+        surface.host_event(event("keyUp", 0));
+        surface
+    }
+    fn pick(surface: &mut Surface) -> String {
+        surface.host_event(event("keyDown", 3));
+        let Some(ClientMessage::Command {
+            id,
+            command: Command::PickLikedRadioSeed { .. },
+        }) = surface.host_event(event("keyUp", 3))
+        else {
+            panic!("pick only")
+        };
+        id
+    }
+    fn picked(surface: &mut Surface, id: String, key: &str) {
+        surface.update(client::Update::Message(Box::new(
+            ServerMessage::LikedRadioSeed {
+                id,
+                seed: furumi_control_protocol::LikedRadioSeed {
+                    key: key.into(),
+                    title: format!("Title {key}"),
+                    artist: "Artist".into(),
+                },
+            },
+        )));
+        surface.images().unwrap();
+        surface.infobar_emitted("infobar", Instant::now());
+    }
+    #[test]
+    fn captured_reroll_press_before_deadline_suppresses_start_until_paired_release() {
+        let mut surface = liked_surface();
+        let id = pick(&mut surface);
+        picked(&mut surface, id, "shown");
+        let liked_radio::Phase::Preview { since, .. } =
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase
+        else {
+            panic!()
+        };
+        surface.host_event(event("keyDown", 3));
+        let due = since + liked_radio::PREVIEW_TIME;
+        surface.snapshot_at = due;
+        assert!(surface.liked_radio_tick(due).is_empty());
+        assert!(
+            matches!(surface.host_event(event("keyUp",3)),Some(ClientMessage::Command{command:Command::PickLikedRadioSeed{exclude:Some(key),..},..}) if key=="shown")
+        );
+        assert!(surface.host_event(event("keyUp", 3)).is_none());
+        assert!(surface.liked_radio_tick(due).is_empty());
+    }
+
+    #[test]
+    fn radio_actions_do_not_replace_each_other_or_pending_heart_writes() {
+        let mut surface = liked_surface();
+        surface.host_event(event("willAppear", 2));
+        surface.decks.get_mut("deck-1").unwrap().radio = Some(PendingRadio {
+            request_id: "ordinary".into(),
+            baseline: 0,
+            started: Instant::now(),
+        });
+        assert!(surface.pick_liked_radio("deck-1", Instant::now()).is_none());
+        assert!(surface.decks["deck-1"].radio.is_some());
+        surface.decks.get_mut("deck-1").unwrap().radio = None;
+        pick(&mut surface);
+        surface.host_event(event("keyDown", 2));
+        assert!(surface.host_event(event("keyUp", 2)).is_none());
+        assert!(surface.decks["deck-1"].liked_radio.is_some());
+        surface.decks.get_mut("deck-1").unwrap().heart = Some(heart::Heart {
+            key: "preview-track".into(),
+            liked: true,
+            phase: heart::Phase::Waiting("saving".into(), Instant::now()),
+        });
+        assert!(surface.pick_liked_radio("deck-1", Instant::now()).is_none());
+        assert!(surface.decks["deck-1"].heart.is_some());
+    }
+
+    #[test]
+    fn preview_clock_starts_with_first_infobar_frame_and_late_keyup_cannot_rearm_it() {
+        let mut surface = liked_surface();
+        let id = pick(&mut surface);
+        surface.update(client::Update::Message(Box::new(
+            ServerMessage::LikedRadioSeed {
+                id,
+                seed: furumi_control_protocol::LikedRadioSeed {
+                    key: "a".into(),
+                    title: "A".into(),
+                    artist: String::new(),
+                },
+            },
+        )));
+        let now = Instant::now() + Duration::from_secs(5);
+        surface.snapshot_at = now;
+        assert!(surface.liked_radio_tick(now).is_empty());
+        assert!(!surface.decks["deck-1"].liked_radio.as_ref().unwrap().shown);
+        surface.images().unwrap();
+        assert!(!surface.decks["deck-1"].liked_radio.as_ref().unwrap().shown);
+        surface.infobar_emitted("infobar", Instant::now());
+        assert!(surface.decks["deck-1"].liked_radio.as_ref().unwrap().shown);
+        surface.host_event(event("keyDown", 3));
+        surface.host_event(event("willAppear", 7));
+        surface.host_event(event("keyDown", 7));
+        surface.host_event(event("keyUp", 7));
+        assert!(surface.host_event(event("keyUp", 3)).is_none());
+        assert!(surface.host_event(event("keyUp", 3)).is_none());
+        assert!(surface.decks["deck-1"].liked_radio.is_none());
+    }
+
+    #[test]
+    fn liked_pick_and_start_use_different_bounded_timeouts() {
+        let mut surface = liked_surface();
+        pick(&mut surface);
+        let now = Instant::now();
+        surface.snapshot_at = now + liked_radio::PICK_TIMEOUT;
+        surface.liked_radio_tick(now + liked_radio::PICK_TIMEOUT);
+        assert!(matches!(
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase,
+            liked_radio::Phase::Failed(_)
+        ));
+        surface
+            .decks
+            .get_mut("deck-1")
+            .unwrap()
+            .liked_radio
+            .as_mut()
+            .unwrap()
+            .phase = liked_radio::Phase::Starting {
+            id: "start".into(),
+            since: now,
+        };
+        surface.snapshot_at = now + Duration::from_secs(239);
+        surface.liked_radio_tick(now + Duration::from_secs(239));
+        assert!(matches!(
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase,
+            liked_radio::Phase::Starting { .. }
+        ));
+        surface.liked_radio_tick(now + liked_radio::START_TIMEOUT);
+        assert!(matches!(
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase,
+            liked_radio::Phase::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn liked_radio_latest_pick_owns_full_two_second_preview_and_starts_exactly_once() {
+        let mut surface = liked_surface();
+        let first = pick(&mut surface);
+        let second = pick(&mut surface);
+        picked(&mut surface, first, "stale");
+        assert!(matches!(
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase,
+            liked_radio::Phase::Picking { .. }
+        ));
+        picked(&mut surface, second, "chosen");
+        let liked_radio::Phase::Preview { since, .. } =
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase
+        else {
+            panic!()
+        };
+        surface.snapshot_at = since;
+        assert!(
+            surface
+                .liked_radio_tick(since + Duration::from_millis(1999))
+                .is_empty()
+        );
+        let messages = surface.liked_radio_tick(since + Duration::from_secs(2));
+        assert_eq!(messages.len(), 1);
+        let ClientMessage::Command {
+            id,
+            command: Command::StartLikedRadio { seed_key },
+        } = &messages[0]
+        else {
+            panic!()
+        };
+        assert_eq!(seed_key, "chosen");
+        assert!(
+            surface
+                .liked_radio_tick(since + Duration::from_secs(2))
+                .is_empty()
+        );
+        let mut status = surface.snapshot.clone().unwrap();
+        status.radio.request_id = Some(id.clone());
+        status.radio.state = furumi_control_protocol::RadioState::Starting;
+        surface.update(snapshot_update(status.clone()));
+        assert_eq!(
+            surface.decks["deck-1"].binding(3, surface.snapshot.as_ref()),
+            model::Binding::Disabled
+        );
+        status.radio.state = furumi_control_protocol::RadioState::Searching;
+        surface.update(snapshot_update(status));
+        surface.host_event(event("keyDown", 3));
+        assert!(
+            matches!(surface.host_event(event("keyUp",3)),Some(ClientMessage::Command{command:Command::PickLikedRadioSeed{exclude:Some(key),replace_request_id:Some(_)},..}) if key=="chosen")
+        );
+    }
+    #[test]
+    fn liked_radio_ignores_old_failures_and_requires_its_own_playback_confirmation() {
+        let mut surface = liked_surface();
+        let old = pick(&mut surface);
+        let fresh = pick(&mut surface);
+        surface.update(client::Update::Message(Box::new(ServerMessage::Result {
+            id: old,
+            accepted: false,
+            error: Some("Old failure".into()),
+        })));
+        assert!(matches!(
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase,
+            liked_radio::Phase::Picking { .. }
+        ));
+        picked(&mut surface, fresh, "a");
+        let liked_radio::Phase::Preview { since, .. } =
+            surface.decks["deck-1"].liked_radio.as_ref().unwrap().phase
+        else {
+            panic!()
+        };
+        let now = since + liked_radio::PREVIEW_TIME;
+        surface.snapshot_at = now;
+        let ClientMessage::Command { id, .. } = surface.liked_radio_tick(now).pop().unwrap() else {
+            panic!()
+        };
+        let mut snapshot = surface.snapshot.clone().unwrap();
+        snapshot.radio.state = furumi_control_protocol::RadioState::Playing;
+        snapshot.radio.request_id = Some("other-deck".into());
+        surface.update(snapshot_update(snapshot.clone()));
+        surface.liked_radio_tick(now);
+        assert!(matches!(
+            surface.decks["deck-1"].screen,
+            model::Screen::Functions
+        ));
+        snapshot.radio.request_id = Some(id);
+        surface.update(snapshot_update(snapshot));
+        surface.liked_radio_tick(now);
+        assert!(matches!(
+            surface.decks["deck-1"].screen,
+            model::Screen::Player
+        ));
+        surface.disconnect();
+        assert!(surface.decks.values().all(|d| d.liked_radio.is_none()));
+    }
+
+    #[test]
+    fn liked_preview_cancels_on_owner_navigation_hidden_infobar_or_key_and_old_hosts_disable_it() {
+        for cancel in 0..4 {
+            let mut surface = liked_surface();
+            let id = pick(&mut surface);
+            picked(&mut surface, id, "a");
+            let now = Instant::now();
+            match cancel {
+                0 => {
+                    let mut s = surface.snapshot.clone().unwrap();
+                    s.active_device_id = Some("other".into());
+                    surface.update(snapshot_update(s));
+                }
+                1 => {
+                    surface.host_event(event("willAppear", 7));
+                    surface.host_event(event("keyDown", 7));
+                    surface.host_event(event("keyUp", 7));
+                }
+                2 => {
+                    surface.host_event(
+                        serde_json::from_value(
+                            json!({"event":"willDisappear","context":"infobar"}),
+                        )
+                        .unwrap(),
+                    );
+                }
+                _ => {
+                    surface.host_event(event("willDisappear", 3));
+                }
+            }
+            surface.snapshot_at = now + Duration::from_secs(2);
+            assert!(
+                surface
+                    .liked_radio_tick(now + Duration::from_secs(2))
+                    .is_empty()
+            );
+            assert!(surface.decks["deck-1"].liked_radio.is_none());
+        }
+        let mut s = preview::fixture();
+        s.liked_radio_supported = false;
+        let deck = model::Deck {
+            screen: model::Screen::Functions,
+            ..Default::default()
+        };
+        assert_eq!(deck.binding(3, Some(&s)), model::Binding::Disabled);
     }
 
     #[test]
@@ -1531,6 +2052,22 @@ mod tests {
             }
             let mut writes=Vec::new();while writes.len()<2 {let item=host.next().await.unwrap().unwrap();if let Message::Text(text)=item {let event:Value=serde_json::from_str(&text).unwrap();if event["event"]=="setGlobalSettings" {assert_eq!(event["context"],host::PLUGIN);writes.push(event["payload"].clone());}}}
             assert_eq!(writes[1]["album_art_2x2"],true);assert_eq!(writes[1]["invert_colors"],true);assert_eq!(writes[1]["future"]["keep"],42);
+            for slot in [0,3] {
+                host.send(Message::text(json!({"event":"willAppear","action":host::CELL,"context":format!("liked-cell-{slot}"),"device":"sd-FAKE","payload":{"controller":"Keypad","coordinates":{"row":0,"column":slot}}}).to_string())).await.unwrap();
+            }
+            for slot in [0,3] {for kind in ["keyDown","keyUp"] {host.send(Message::text(json!({"event":kind,"context":format!("liked-cell-{slot}"),"device":"sd-FAKE"}).to_string())).await.unwrap();}}
+            let pick:ClientMessage=serde_json::from_slice(&api.next().await.unwrap().unwrap().into_data()).unwrap();
+            let ClientMessage::Command{id,command:Command::PickLikedRadioSeed{..}}=pick else {panic!("first request chooses without searching")};
+            let selected=ServerMessage::LikedRadioSeed{id,seed:furumi_control_protocol::LikedRadioSeed{key:"shown-seed".into(),title:"Shown title".into(),artist:"Shown artist".into()}};
+            let selected_at=Instant::now();
+            api.send(Message::text(serde_json::to_string(&ServerMessage::Snapshot{snapshot:Box::new(snapshot.clone())}).unwrap())).await.unwrap();
+            api.send(Message::text(serde_json::to_string(&selected).unwrap())).await.unwrap();
+            let early=tokio::time::timeout(Duration::from_millis(1900),async {loop {tokio::select! {message=api.next()=>return message,_=host.next()=>{}}}}).await;
+            assert!(early.is_err(),"no search command during the preview");
+            let next=loop {tokio::select! {message=api.next()=>break message,_=host.next()=>{}}};
+            let command:ClientMessage=serde_json::from_slice(&next.unwrap().unwrap().into_data()).unwrap();
+            assert!(selected_at.elapsed()>=liked_radio::PREVIEW_TIME);
+            assert!(matches!(command,ClientMessage::Command{command:Command::StartLikedRadio{seed_key},..} if seed_key=="shown-seed"));
             host.close(None).await.unwrap();
             plugin.await.unwrap().unwrap();
         }).await.expect("mock host/API must finish without real configuration, peers or hardware");

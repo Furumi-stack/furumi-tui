@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, ensure};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::event::AppEvent;
 use super::state::{self, AppState};
@@ -93,7 +93,7 @@ pub(super) fn set(
     runtime: &Runtime,
     track: FedTrack,
     liked: bool,
-    reply: oneshot::Sender<Result<(), String>>,
+    reply: crate::control::ReplySender,
 ) {
     in_background(runtime, move |library, devices, tx| {
         let write = set_in_library(library, devices, &track, liked, tx).map_err(err_string);
@@ -106,7 +106,7 @@ pub(super) fn set(
             Err(error) => Err(error.clone()),
         };
         let _ = tx.send(AppEvent::LikesLoaded(ids));
-        let _ = reply.send(write.and(saved));
+        let _ = reply.send(write.and(saved).map(|()| crate::control::Reply::Done));
     });
 }
 

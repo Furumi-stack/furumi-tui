@@ -386,6 +386,15 @@ pub fn key_prepared(
                     label(&mut im, "Radio", 16.0, 73, fg);
                 }
             }
+            3 => icons::draw(
+                &mut im,
+                Icon::Sparkle,
+                if deck.binding(slot, snapshot) == crate::model::Binding::LikedRadio {
+                    fg
+                } else {
+                    [88, 101, 112]
+                },
+            ),
             1 => {
                 icons::draw(&mut im, Icon::Devices, fg);
                 let role_label = match snapshot.map(|s| s.role) {
@@ -510,6 +519,47 @@ pub fn metadata(snapshot: &Snapshot) -> String {
     parts.join(" · ").chars().take(1024).collect()
 }
 
+pub fn message_bar(
+    message: &str,
+    countdown: Option<f32>,
+    role: Role,
+    invert: bool,
+    age: Duration,
+) -> RgbImage {
+    let mut im = RgbImage::from_pixel(
+        BAR_WIDTH,
+        BAR_HEIGHT,
+        Rgb(if invert { [0, 0, 0] } else { [8, 10, 13] }),
+    );
+    let distance = (measure(message, 26.0) - 232.0).ceil();
+    let offset = if distance > 0.0 {
+        let period = distance / 35.0 + 2.0;
+        (((age.as_secs_f32() % period) - 0.3).max(0.0) * 35.0).min(distance) as i32
+    } else {
+        0
+    };
+    text(
+        &mut im,
+        message,
+        26.0,
+        8 - offset,
+        14,
+        (8, 4, 232, 44),
+        [226, 232, 238],
+    );
+    if let Some(left) = countdown {
+        rect(
+            &mut im,
+            8,
+            PROGRESS_Y,
+            (232.0 * left.clamp(0.0, 1.0)).round() as i32,
+            PROGRESS_HEIGHT,
+            palette(role).accent,
+        );
+    }
+    im
+}
+
 pub fn bar(
     deck: &Deck,
     snapshot: Option<&Snapshot>,
@@ -526,6 +576,46 @@ pub fn bar_with_spectrum(
     since_snapshot: Duration,
     spectrum: Option<&crate::spectrum::History>,
 ) -> RgbImage {
+    if matches!(deck.screen, Screen::Functions) {
+        let now = Instant::now();
+        let age = deck
+            .liked_radio
+            .as_ref()
+            .map(|a| now.saturating_duration_since(a.widget_since))
+            .or_else(|| {
+                deck.notice
+                    .as_ref()
+                    .map(|(_, since)| now.saturating_duration_since(*since))
+            })
+            .unwrap_or_default();
+        let (message, countdown) = if snapshot.is_none() {
+            ("Furumi offline".into(), None)
+        } else if let Some(attempt) = &deck.liked_radio {
+            if let crate::liked_radio::Phase::Starting { id, .. } = &attempt.phase
+                && snapshot.is_some_and(|s| {
+                    s.radio.request_id.as_deref() == Some(id)
+                        && s.radio.state == furumi_control_protocol::RadioState::Searching
+                })
+            {
+                ("Finding similar…".into(), None)
+            } else {
+                attempt.message(now)
+            }
+        } else if let Some((message, _)) = &deck.notice {
+            (message.clone(), None)
+        } else if deck.radio.is_some() {
+            ("Starting radio…".into(), None)
+        } else {
+            ("Choose a function".into(), None)
+        };
+        return message_bar(
+            &message,
+            countdown,
+            snapshot.map_or(Role::Active, |s| s.role),
+            deck.preferences.invert_colors,
+            age,
+        );
+    }
     let mut im = RgbImage::from_pixel(
         BAR_WIDTH,
         BAR_HEIGHT,
@@ -673,6 +763,57 @@ pub fn preview_label(im: &mut RgbImage, value: &str, x: i32, y: i32, width: i32)
 mod tests {
     use super::*;
     use crate::preview::fixture;
+
+    #[test]
+    fn function_message_widget_uses_full_width_and_shrinks_only_from_right() {
+        let long = "A long explanatory error message that must remain readable";
+        assert_ne!(
+            message_bar(long, None, Role::Active, false, Duration::ZERO),
+            message_bar(long, None, Role::Active, false, Duration::from_secs(2))
+        );
+        let deck = Deck {
+            screen: Screen::Functions,
+            ..Default::default()
+        };
+        assert_eq!(
+            bar(&deck, None, Duration::ZERO, Duration::ZERO),
+            message_bar("Furumi offline", None, Role::Active, false, Duration::ZERO)
+        );
+        let full = message_bar(
+            "Choose a function",
+            Some(1.0),
+            Role::Active,
+            false,
+            Duration::ZERO,
+        );
+        let half = message_bar(
+            "Choose a function",
+            Some(0.5),
+            Role::Active,
+            false,
+            Duration::ZERO,
+        );
+        let empty = message_bar(
+            "Choose a function",
+            Some(0.0),
+            Role::Active,
+            false,
+            Duration::ZERO,
+        );
+        assert_eq!(full.dimensions(), (248, 58));
+        for y in PROGRESS_Y..PROGRESS_Y + PROGRESS_HEIGHT {
+            assert_eq!(full.get_pixel(8, y as u32).0, palette(Role::Active).accent);
+            assert_eq!(half.get_pixel(8, y as u32).0, palette(Role::Active).accent);
+            assert_eq!(
+                half.get_pixel(123, y as u32).0,
+                palette(Role::Active).accent
+            );
+            assert_eq!(half.get_pixel(124, y as u32).0, [8, 10, 13]);
+            assert_eq!(empty.get_pixel(8, y as u32).0, [8, 10, 13]);
+        }
+        let inverted = message_bar("Choose a function", None, Role::Jam, true, Duration::ZERO);
+        assert_eq!(inverted.get_pixel(247, 57).0, [0, 0, 0]);
+    }
 
     #[test]
     fn inverted_heart_fade_keeps_black_background_and_stable_outline_after_send() {

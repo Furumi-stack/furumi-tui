@@ -510,8 +510,10 @@ identities and data; no running player or user library is used.
 
 The native Rust [OpenDeck plugin](integrations/opendeck/README.md) provides
 playback buttons, direct transfer to an online trusted device, a clean album
-cover key opening Functions, similarity radio, role colors and a scrolling
-Neo Infobar. Its shared settings offer a scrolling spectrogram or live frequency
+cover key opening Functions, role colors and a scrolling Neo Infobar.
+Start similarity radio from the playing track, or tap the sparkles to preview
+a random liked track for two seconds. Tap again to choose a different wave.
+Its shared settings offer a scrolling spectrogram or live frequency
 bars for local audio, album art across four keys and role-colored icons on
 black. It targets OpenDeck 2.14.2 on Windows, macOS and Linux. Download the
 `furumi-opendeck` ZIP for your operating system alongside the player from

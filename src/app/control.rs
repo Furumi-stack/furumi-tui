@@ -73,6 +73,7 @@ pub(crate) fn published(state: &AppState, revision: u64) -> crate::control::Publ
         snapshot: Snapshot {
             api_version: API_VERSION,
             spectrum_supported: true,
+            liked_radio_supported: true,
             revision,
             updated_at_ms: now.max(0) as u64,
             role: match state.device_playback.role {
@@ -136,6 +137,13 @@ pub(super) enum Intent {
     Action(Action),
     Transfer(Device),
     Radio,
+    PickLikedRadioSeed {
+        exclude: Option<String>,
+        replace_request_id: Option<String>,
+    },
+    StartLikedRadio {
+        seed_key: String,
+    },
     SetLiked {
         track: Box<crate::federation::FedTrack>,
         liked: bool,
@@ -145,7 +153,10 @@ pub(super) enum Intent {
 pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, String> {
     if !matches!(
         command,
-        Command::Transfer { .. } | Command::Artwork { .. } | Command::SetLiked { .. }
+        Command::Transfer { .. }
+            | Command::Artwork { .. }
+            | Command::SetLiked { .. }
+            | Command::PickLikedRadioSeed { .. }
     ) {
         super::remote_playback::available(state)?;
     }
@@ -163,6 +174,14 @@ pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, Strin
         Command::ToggleShuffle => Intent::Action(Action::ToggleShuffle),
         Command::CycleRepeat => Intent::Action(Action::CycleRepeat),
         Command::StartRadio => Intent::Radio,
+        Command::PickLikedRadioSeed {
+            exclude,
+            replace_request_id,
+        } => Intent::PickLikedRadioSeed {
+            exclude,
+            replace_request_id,
+        },
+        Command::StartLikedRadio { seed_key } => Intent::StartLikedRadio { seed_key },
         Command::SetLiked { track_key, liked } => Intent::SetLiked {
             track: Box::new(super::likes::target(state, &track_key)?),
             liked,
@@ -222,7 +241,17 @@ pub(super) fn dispatch(
             super::likes::set(runtime, *track, liked, request.reply);
             return;
         }
-        Ok(Intent::Radio) => super::radio::start(state, runtime),
+        Ok(Intent::Radio) => super::radio::start(state, runtime, None, request.id),
+        Ok(Intent::PickLikedRadioSeed {
+            exclude,
+            replace_request_id,
+        }) => {
+            super::radio::pick_liked(state, runtime, exclude, replace_request_id, request.reply);
+            return;
+        }
+        Ok(Intent::StartLikedRadio { seed_key }) => {
+            super::radio::start(state, runtime, Some(seed_key), request.id)
+        }
         Ok(Intent::Action(action)) => {
             // Same state transitions, remote targeting and podcast checks as media keys.
             let id = state.device_playback.control.status.id;
@@ -262,5 +291,7 @@ pub(super) fn dispatch(
             }
         }
     };
-    let _ = request.reply.send(result);
+    let _ = request
+        .reply
+        .send(result.map(|()| crate::control::Reply::Done));
 }

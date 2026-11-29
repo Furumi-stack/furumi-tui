@@ -40,6 +40,23 @@ type TestConnection = (
     JoinHandle<()>,
 );
 
+#[test]
+fn older_local_snapshots_do_not_advertise_liked_radio() {
+    let snapshot =
+        crate::app::control::published(&crate::app::state::AppState::default(), 1).snapshot;
+    let mut legacy = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("liked_radio_supported"),
+        Some(true.into())
+    );
+    let decoded: Snapshot = serde_json::from_value(legacy).unwrap();
+    assert!(!decoded.liked_radio_supported);
+    assert!(decoded.radio.request_id.is_none());
+}
+
 async fn connect() -> TestConnection {
     connect_with(art::Covers::with(|_, _| Box::pin(async { None }))).await
 }
@@ -150,6 +167,47 @@ async fn authenticated_session_streams_idle_state_and_routes_commands() {
 }
 
 #[tokio::test]
+async fn retrying_a_liked_radio_pick_returns_the_same_preview_without_a_second_draw() {
+    let (commands, queue) = mpsc::channel(8);
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(broker(queue, events));
+    let seed = LikedRadioSeed {
+        key: "lib:7".into(),
+        title: "One".into(),
+        artist: "Two".into(),
+    };
+    for attempt in 0..2 {
+        let (tx, rx) = oneshot::channel();
+        commands
+            .send(Queued {
+                id: "pick".into(),
+                command: Command::PickLikedRadioSeed {
+                    exclude: None,
+                    replace_request_id: None,
+                },
+                reply: tx,
+            })
+            .await
+            .unwrap();
+        if attempt == 0 {
+            let Some(crate::app::event::AppEvent::Control(request)) = event_rx.recv().await else {
+                panic!()
+            };
+            assert_eq!(request.id, "pick");
+            request
+                .reply
+                .send(Ok(Reply::LikedRadioSeed(seed.clone())))
+                .unwrap();
+        }
+        assert!(
+            matches!(rx.await.unwrap(), ServerMessage::LikedRadioSeed { id, seed: picked } if id == "pick" && picked == seed)
+        );
+    }
+    assert!(event_rx.try_recv().is_err());
+    task.abort();
+}
+
+#[tokio::test]
 async fn repeated_ids_are_deduplicated_across_clients_and_payload_changes_rejected() {
     let (commands, queue) = mpsc::channel(8);
     let (events, mut event_rx) = mpsc::unbounded_channel();
@@ -166,7 +224,7 @@ async fn repeated_ids_are_deduplicated_across_clients_and_payload_changes_reject
     let crate::app::event::AppEvent::Control(event) = event_rx.recv().await.unwrap() else {
         panic!()
     };
-    event.reply.send(Ok(())).unwrap();
+    event.reply.send(Ok(Reply::Done)).unwrap();
     assert!(matches!(
         rx.await.unwrap(),
         ServerMessage::Result { accepted: true, .. }

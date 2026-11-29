@@ -41,6 +41,7 @@ pub enum Icon {
     Unavailable,
     Heart,
     HeartFill,
+    Sparkle,
     CoverFrame,
     EnabledFrame,
 }
@@ -150,7 +151,7 @@ pub fn cover_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: [Icon; 20] = [
+    const ALL: [Icon; 21] = [
         Icon::Previous,
         Icon::Play,
         Icon::Pause,
@@ -169,6 +170,7 @@ mod tests {
         Icon::Unavailable,
         Icon::Heart,
         Icon::HeartFill,
+        Icon::Sparkle,
         Icon::CoverFrame,
         Icon::EnabledFrame,
     ];

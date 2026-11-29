@@ -11,7 +11,10 @@ const REMOTE_FALLBACK: Duration = Duration::from_secs(45);
 pub fn conflicts_with_remote_playback(command: &Command) -> bool {
     !matches!(
         command,
-        Command::Transfer { .. } | Command::Artwork { .. } | Command::SetLiked { .. }
+        Command::Transfer { .. }
+            | Command::Artwork { .. }
+            | Command::SetLiked { .. }
+            | Command::PickLikedRadioSeed { .. }
     )
 }
 
@@ -186,6 +189,7 @@ fn remote_error(error: Option<&str>) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
+    LikedRadio,
     Heart { key: String, liked: bool },
     Command(Command),
     Functions,
@@ -220,6 +224,7 @@ pub struct PendingRadio {
 }
 
 pub struct Deck {
+    pub liked_radio: Option<crate::liked_radio::Attempt>,
     pub heart: Option<crate::heart::Heart>,
     pub screen: Screen,
     pub presses: BTreeMap<String, Binding>,
@@ -234,6 +239,7 @@ pub struct Deck {
 impl Default for Deck {
     fn default() -> Self {
         Self {
+            liked_radio: None,
             heart: None,
             screen: Screen::Player,
             presses: BTreeMap::new(),
@@ -290,7 +296,31 @@ impl Deck {
                         })
                     })
                     .unwrap_or(Binding::Disabled),
-                2 if self.radio.is_none() => Binding::Command(Command::StartRadio),
+                2 if self.radio.is_none()
+                    && self.liked_radio.as_ref().is_none_or(|a| {
+                        matches!(a.phase, crate::liked_radio::Phase::Failed(_))
+                    })
+                    && self.heart.as_ref().is_none_or(|h| {
+                        !matches!(
+                            h.phase,
+                            crate::heart::Phase::Waiting(..) | crate::heart::Phase::Sending
+                        )
+                    }) =>
+                {
+                    Binding::Command(Command::StartRadio)
+                }
+                3 if snapshot.is_some_and(|s| {
+                    crate::liked_radio::can_pick(s, self.liked_radio.as_ref())
+                }) && self.radio.is_none()
+                    && self.heart.as_ref().is_none_or(|h| {
+                        !matches!(
+                            h.phase,
+                            crate::heart::Phase::Waiting(..) | crate::heart::Phase::Sending
+                        )
+                    }) =>
+                {
+                    Binding::LikedRadio
+                }
                 1 => Binding::Devices,
                 7 => Binding::Back,
                 _ => Binding::Disabled,
@@ -363,6 +393,7 @@ impl Deck {
             self.heart = None;
         }
         match binding {
+            Binding::LikedRadio => None,
             Binding::Heart { key, liked } => {
                 if !matches!(self.screen, Screen::Functions)
                     || snapshot
@@ -450,12 +481,16 @@ impl Deck {
             }
         }
         if let Some(radio) = &self.radio {
-            if snapshot.radio.id > radio.baseline && snapshot.radio.state == RadioState::Playing {
+            let matches_request =
+                if snapshot.liked_radio_supported || snapshot.radio.request_id.is_some() {
+                    snapshot.radio.request_id.as_deref() == Some(radio.request_id.as_str())
+                } else {
+                    snapshot.radio.id > radio.baseline
+                };
+            if matches_request && snapshot.radio.state == RadioState::Playing {
                 self.screen = Screen::Player;
                 self.radio = None;
-            } else if snapshot.radio.id > radio.baseline
-                && snapshot.radio.state == RadioState::Failed
-            {
+            } else if matches_request && snapshot.radio.state == RadioState::Failed {
                 self.notice = Some((
                     snapshot
                         .radio
@@ -739,6 +774,27 @@ mod tests {
     }
 
     #[test]
+    fn old_radio_servers_without_request_ids_keep_generation_fallback() {
+        let mut snapshot = fixture();
+        snapshot.liked_radio_supported = false;
+        snapshot.radio.request_id = None;
+        snapshot.radio.id = 2;
+        snapshot.radio.state = RadioState::Playing;
+        let mut deck = Deck {
+            screen: Screen::Functions,
+            radio: Some(PendingRadio {
+                request_id: "legacy".into(),
+                baseline: 1,
+                started: Instant::now(),
+            }),
+            ..Default::default()
+        };
+        deck.update(&snapshot);
+        assert!(matches!(deck.screen, Screen::Player));
+        assert!(deck.radio.is_none());
+    }
+
+    #[test]
     fn radio_waits_for_new_operation_and_actual_playback() {
         let mut snapshot = fixture();
         snapshot.radio.id = 10;
@@ -755,6 +811,10 @@ mod tests {
         deck.update(&snapshot);
         assert!(deck.radio.is_some());
         snapshot.radio.id = 11;
+        snapshot.radio.request_id = Some("another-deck".into());
+        deck.update(&snapshot);
+        assert!(deck.radio.is_some());
+        snapshot.radio.request_id = Some("radio-11".into());
         snapshot.radio.state = RadioState::Searching;
         deck.update(&snapshot);
         assert!(deck.radio.is_some());

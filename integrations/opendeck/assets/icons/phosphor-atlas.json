@@ -149,7 +149,7 @@
       "height": 96
     },
     {
-      "name": "CoverFrame",
+      "name": "Sparkle",
       "index": 18,
       "x": 192,
       "y": 192,
@@ -157,7 +157,7 @@
       "height": 96
     },
     {
-      "name": "EnabledFrame",
+      "name": "CoverFrame",
       "index": 19,
       "x": 288,
       "y": 192,
@@ -165,7 +165,7 @@
       "height": 96
     },
     {
-      "name": "Spinner0",
+      "name": "EnabledFrame",
       "index": 20,
       "x": 384,
       "y": 192,
@@ -173,7 +173,7 @@
       "height": 96
     },
     {
-      "name": "Spinner1",
+      "name": "Spinner0",
       "index": 21,
       "x": 480,
       "y": 192,
@@ -181,7 +181,7 @@
       "height": 96
     },
     {
-      "name": "Spinner2",
+      "name": "Spinner1",
       "index": 22,
       "x": 576,
       "y": 192,
@@ -189,7 +189,7 @@
       "height": 96
     },
     {
-      "name": "Spinner3",
+      "name": "Spinner2",
       "index": 23,
       "x": 672,
       "y": 192,
@@ -197,7 +197,7 @@
       "height": 96
     },
     {
-      "name": "Spinner4",
+      "name": "Spinner3",
       "index": 24,
       "x": 0,
       "y": 288,
@@ -205,7 +205,7 @@
       "height": 96
     },
     {
-      "name": "Spinner5",
+      "name": "Spinner4",
       "index": 25,
       "x": 96,
       "y": 288,
@@ -213,7 +213,7 @@
       "height": 96
     },
     {
-      "name": "Spinner6",
+      "name": "Spinner5",
       "index": 26,
       "x": 192,
       "y": 288,
@@ -221,9 +221,17 @@
       "height": 96
     },
     {
-      "name": "Spinner7",
+      "name": "Spinner6",
       "index": 27,
       "x": 288,
+      "y": 288,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner7",
+      "index": 28,
+      "x": 384,
       "y": 288,
       "width": 96,
       "height": 96
@@ -314,6 +322,11 @@
       "file": "phosphor-fill/skip-forward.svg",
       "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/skip-forward-fill.svg",
       "sha256": "2f13f5cbeab47627d30782e7942001e7f80f7da993df053d3be2b8c6cb737ae2"
+    },
+    {
+      "file": "phosphor-fill/sparkle.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/sparkle-fill.svg",
+      "sha256": "9872a9255717f4ecc0f01b028b9436042e0f49391e4ce7a57f61aa466684fad1"
     },
     {
       "file": "phosphor-fill/spinner-gap.svg",

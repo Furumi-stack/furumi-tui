@@ -8,7 +8,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::Engine as _;
 use furumi_control_protocol::{
-    API_VERSION, ClientMessage, Command, Discovery, MAX_MESSAGE_BYTES, ServerMessage, Snapshot,
+    API_VERSION, ClientMessage, Command, Discovery, LikedRadioSeed, MAX_MESSAGE_BYTES,
+    ServerMessage, Snapshot,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,8 +29,17 @@ mod tests;
 
 #[derive(Debug)]
 pub struct Request {
+    pub id: String,
     pub command: Command,
-    pub reply: oneshot::Sender<std::result::Result<(), String>>,
+    pub reply: ReplySender,
+}
+
+pub type ReplySender = oneshot::Sender<std::result::Result<Reply, String>>;
+
+#[derive(Debug)]
+pub enum Reply {
+    Done,
+    LikedRadioSeed(LikedRadioSeed),
 }
 
 #[derive(Clone)]
@@ -189,6 +199,7 @@ async fn broker(
         let (tx, rx) = oneshot::channel();
         let result = if events
             .send(crate::app::event::AppEvent::Control(Request {
+                id: request.id.clone(),
                 command: request.command.clone(),
                 reply: tx,
             }))
@@ -202,10 +213,17 @@ async fn broker(
                 .and_then(|reply| reply.map_err(|_| "player unavailable".to_string()))
                 .and_then(|result| result)
         };
-        let result = ServerMessage::Result {
-            id: request.id.clone(),
-            accepted: result.is_ok(),
-            error: result.err(),
+        let result = match result {
+            Ok(Reply::Done) => ServerMessage::Result {
+                id: request.id.clone(),
+                accepted: true,
+                error: None,
+            },
+            Ok(Reply::LikedRadioSeed(seed)) => ServerMessage::LikedRadioSeed {
+                id: request.id.clone(),
+                seed,
+            },
+            Err(error) => failure(request.id.clone(), &error),
         };
         if recent.len() == 256 {
             recent.pop_front();
