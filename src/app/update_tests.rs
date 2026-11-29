@@ -133,6 +133,64 @@ fn test_track(id: i64) -> TrackItem {
 }
 
 #[test]
+fn control_heart_follows_the_playing_music_track_and_uses_personal_likes_in_all_roles() {
+    use crate::app::{control, state::DevicePlaybackRole};
+    use furumi_control_protocol::Command;
+
+    let mut state = AppState::default();
+    let a = test_track(7);
+    let b = test_track(8);
+    let key = a.key().to_string();
+    let heart = |state: &AppState| control::published(state, 1).snapshot.track.unwrap().liked;
+    let set = || Command::SetLiked {
+        track_key: key.clone(),
+        liked: true,
+    };
+    state.player.current = Some(a.clone());
+    assert_eq!(heart(&state), None);
+    assert!(control::intent(&state, set()).is_err());
+    state.likes_ready = true;
+    state.player.queue = vec![b.clone(), a.clone()];
+    for role in [
+        DevicePlaybackRole::Active,
+        DevicePlaybackRole::Control,
+        DevicePlaybackRole::Jam,
+    ] {
+        state.device_playback.role = role;
+        assert_eq!(heart(&state), Some(false));
+        let control::Intent::SetLiked { track, liked: true } =
+            control::intent(&state, set()).unwrap()
+        else {
+            panic!("expected a personal library edit")
+        };
+        assert_eq!(track.content_id, a.content_id);
+    }
+    state.likes.insert(a.content_id.unwrap());
+    assert_eq!(heart(&state), Some(true));
+    state.player.current = Some(b);
+    assert_eq!(heart(&state), Some(false));
+    assert!(control::intent(&state, set()).is_err());
+    for unavailable in [
+        crate::app::podcast_fixtures::episode_track(1),
+        crate::devices::private_track_item(0),
+    ] {
+        let key = unavailable.key().to_string();
+        state.player.current = Some(unavailable);
+        assert_eq!(heart(&state), None);
+        assert!(
+            control::intent(
+                &state,
+                Command::SetLiked {
+                    track_key: key,
+                    liked: true
+                }
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn control_snapshot_keeps_idle_devices_and_hides_revoked_members() {
     let mut state = AppState::default();
     state.device_playback.self_device_id = "self".into();

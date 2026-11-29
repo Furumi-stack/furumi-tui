@@ -15,6 +15,7 @@ pub(crate) fn published(state: &AppState, revision: u64) -> crate::control::Publ
         artist: track.artist_line(),
         album: track.release_title.clone(),
         year: track.release_year,
+        liked: super::likes::status(state, track),
         artwork_id: artwork.id(&track.key().to_string()),
     });
     let has_episodes = state.player.queue.iter().any(|track| track.is_podcast())
@@ -135,10 +136,17 @@ pub(super) enum Intent {
     Action(Action),
     Transfer(Device),
     Radio,
+    SetLiked {
+        track: Box<crate::federation::FedTrack>,
+        liked: bool,
+    },
 }
 
 pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, String> {
-    if !matches!(command, Command::Transfer { .. } | Command::Artwork { .. }) {
+    if !matches!(
+        command,
+        Command::Transfer { .. } | Command::Artwork { .. } | Command::SetLiked { .. }
+    ) {
         super::remote_playback::available(state)?;
     }
     Ok(match command {
@@ -155,6 +163,10 @@ pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, Strin
         Command::ToggleShuffle => Intent::Action(Action::ToggleShuffle),
         Command::CycleRepeat => Intent::Action(Action::CycleRepeat),
         Command::StartRadio => Intent::Radio,
+        Command::SetLiked { track_key, liked } => Intent::SetLiked {
+            track: Box::new(super::likes::target(state, &track_key)?),
+            liked,
+        },
         Command::Seek { seconds } => {
             if state.player.current.is_none() {
                 return Err("nothing playing".into());
@@ -204,47 +216,51 @@ pub(super) fn dispatch(
         let _ = request.reply.send(Err(reason));
         return;
     }
-    let result = intent(state, request.command).and_then(|intent| {
-        match intent {
-            Intent::Radio => return super::radio::start(state, runtime),
-            Intent::Action(action) => {
-                // Same state transitions, remote targeting and podcast checks as media keys.
-                let id = state.device_playback.control.status.id;
-                if let Some(effect) = update(state, action) {
-                    perform_effect(state, runtime, effect);
-                }
-                if state.device_playback.role == DevicePlaybackRole::Control
-                    && state.device_playback.control.status.id == id
-                {
-                    return Err(state
-                        .status_message
-                        .clone()
-                        .unwrap_or_else(|| "No playback change to send".into()));
-                }
+    let result = match intent(state, request.command) {
+        Err(error) => Err(error),
+        Ok(Intent::SetLiked { track, liked }) => {
+            super::likes::set(runtime, *track, liked, request.reply);
+            return;
+        }
+        Ok(Intent::Radio) => super::radio::start(state, runtime),
+        Ok(Intent::Action(action)) => {
+            // Same state transitions, remote targeting and podcast checks as media keys.
+            let id = state.device_playback.control.status.id;
+            if let Some(effect) = update(state, action) {
+                perform_effect(state, runtime, effect);
             }
-            Intent::Transfer(device) => {
-                if device.active {
-                    return Ok(());
-                }
-                if device.is_self {
-                    super::transfer_active_to_this_device_inner(state, runtime, true);
-                } else {
-                    super::transfer_active_to_remote_device(
-                        state,
-                        runtime,
-                        device.id.clone(),
-                        device.name,
-                    );
-                }
-                if state.device_playback.active_device_id.as_ref() != Some(&device.id) {
-                    return Err(state
-                        .status_message
-                        .clone()
-                        .unwrap_or_else(|| "handoff failed".into()));
-                }
+            if state.device_playback.role == DevicePlaybackRole::Control
+                && state.device_playback.control.status.id == id
+            {
+                Err(state
+                    .status_message
+                    .clone()
+                    .unwrap_or_else(|| "No playback change to send".into()))
+            } else {
+                Ok(())
             }
         }
-        Ok(())
-    });
+        Ok(Intent::Transfer(device)) if device.active => Ok(()),
+        Ok(Intent::Transfer(device)) => {
+            if device.is_self {
+                super::transfer_active_to_this_device_inner(state, runtime, true);
+            } else {
+                super::transfer_active_to_remote_device(
+                    state,
+                    runtime,
+                    device.id.clone(),
+                    device.name,
+                );
+            }
+            if state.device_playback.active_device_id.as_ref() == Some(&device.id) {
+                Ok(())
+            } else {
+                Err(state
+                    .status_message
+                    .clone()
+                    .unwrap_or_else(|| "handoff failed".into()))
+            }
+        }
+    };
     let _ = request.reply.send(result);
 }

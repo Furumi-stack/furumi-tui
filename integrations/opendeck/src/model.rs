@@ -9,7 +9,10 @@ pub const DEVICES_PER_PAGE: usize = 6;
 const REMOTE_FALLBACK: Duration = Duration::from_secs(45);
 
 pub fn conflicts_with_remote_playback(command: &Command) -> bool {
-    !matches!(command, Command::Transfer { .. } | Command::Artwork { .. })
+    !matches!(
+        command,
+        Command::Transfer { .. } | Command::Artwork { .. } | Command::SetLiked { .. }
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -183,6 +186,7 @@ fn remote_error(error: Option<&str>) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
+    Heart { key: String, liked: bool },
     Command(Command),
     Functions,
     Devices,
@@ -216,6 +220,7 @@ pub struct PendingRadio {
 }
 
 pub struct Deck {
+    pub heart: Option<crate::heart::Heart>,
     pub screen: Screen,
     pub presses: BTreeMap<String, Binding>,
     pub pending: Option<PendingTransfer>,
@@ -229,6 +234,7 @@ pub struct Deck {
 impl Default for Deck {
     fn default() -> Self {
         Self {
+            heart: None,
             screen: Screen::Player,
             presses: BTreeMap::new(),
             pending: None,
@@ -275,7 +281,16 @@ impl Deck {
                 _ => Binding::Disabled,
             },
             Screen::Functions => match slot {
-                0 if self.radio.is_none() => Binding::Command(Command::StartRadio),
+                0 => snapshot
+                    .and_then(|s| s.track.as_ref())
+                    .and_then(|t| {
+                        t.liked.map(|liked| Binding::Heart {
+                            key: t.key.clone(),
+                            liked,
+                        })
+                    })
+                    .unwrap_or(Binding::Disabled),
+                2 if self.radio.is_none() => Binding::Command(Command::StartRadio),
                 1 => Binding::Devices,
                 7 => Binding::Back,
                 _ => Binding::Disabled,
@@ -344,7 +359,35 @@ impl Deck {
         if binding != Binding::Disabled {
             self.notice = None;
         }
+        if !matches!(binding, Binding::Heart { .. } | Binding::Disabled) {
+            self.heart = None;
+        }
         match binding {
+            Binding::Heart { key, liked } => {
+                if !matches!(self.screen, Screen::Functions)
+                    || snapshot
+                        .track
+                        .as_ref()
+                        .is_none_or(|t| t.key != key || t.liked != Some(liked))
+                {
+                    return None;
+                }
+                if let Some(heart) = &mut self.heart {
+                    return heart.press();
+                }
+                let heart = crate::heart::Heart {
+                    key,
+                    liked: !liked,
+                    phase: if liked {
+                        crate::heart::Phase::Fading(Instant::now())
+                    } else {
+                        crate::heart::Phase::Sending
+                    },
+                };
+                let command = (!liked).then(|| heart.command());
+                self.heart = Some(heart);
+                command
+            }
             Binding::Functions => {
                 self.screen = Screen::Functions;
                 None
@@ -534,7 +577,7 @@ mod tests {
                 .is_none()
         );
         deck.release(Binding::Functions, Some(&snapshot));
-        assert_eq!(deck.binding(0, Some(&snapshot)), Binding::Disabled);
+        assert_eq!(deck.binding(2, Some(&snapshot)), Binding::Disabled);
         assert_eq!(deck.binding(1, Some(&snapshot)), Binding::Devices);
         deck.release(Binding::Devices, Some(&snapshot));
         assert!(matches!(
@@ -741,7 +784,7 @@ mod tests {
         );
         deck.release(Binding::Functions, Some(&snapshot));
         assert_eq!(
-            deck.binding(0, Some(&snapshot)),
+            deck.binding(2, Some(&snapshot)),
             Binding::Command(Command::StartRadio)
         );
         deck.release(Binding::Devices, Some(&snapshot));

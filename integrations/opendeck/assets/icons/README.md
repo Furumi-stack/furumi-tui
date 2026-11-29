@@ -1,4 +1,4 @@
-# Embedded Phosphor Fill icon atlas
+# Embedded Phosphor icon atlas
 
 The Rust runtime decodes `phosphor-atlas.png` once and uses its alpha channel
 as colourable masks. It does not require Node, an SVG parser, system icons or
@@ -6,6 +6,8 @@ network access.
 
 - `phosphor-fill/`: unmodified original SVGs from the official
   [Phosphor core repository](https://github.com/phosphor-icons/core/tree/main/assets/fill).
+- `phosphor-regular/heart.svg`: the matching outline for the Like key. Its
+  silhouette aligns with the filled heart throughout the removal animation.
 - `phosphor-atlas.svg`: editable named elements at their production placement.
 - `phosphor-atlas.json`: tile names, offsets, source URLs and original SHA-256.
 - `../PHOSPHOR-LICENSE.txt`: unmodified MIT license for the source icons.

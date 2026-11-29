@@ -266,6 +266,7 @@ async fn slow_federated_art_is_opt_in_and_playback_commands_still_work() {
             artist: "Artist".into(),
             album: "Album".into(),
             year: None,
+            liked: None,
             artwork_id: Some("cover".into()),
         })
     });

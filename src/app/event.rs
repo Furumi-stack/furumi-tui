@@ -86,8 +86,8 @@ pub enum AppEvent {
         id: i64,
         result: Result<PlaylistDetail, String>,
     },
-    /// Liked local content ids for the ♥ markers.
-    LikesLoaded(Result<Vec<String>, String>),
+    /// Local and federated identities from a completed library like refresh.
+    LikesLoaded(Result<super::likes::LikeIds, String>),
     /// Local-library content ids for availability markers.
     LocalContentIdsLoaded(Result<Vec<String>, String>),
     /// Counts and storage footprint of the local library/database.
@@ -103,8 +103,6 @@ pub enum AppEvent {
         content_id: String,
         liked: bool,
     },
-    /// Liked federated item ids and content ids for the ♥ markers.
-    FedLikesLoaded(Result<Vec<String>, String>),
     FedLikeToggled {
         item_id: String,
         content_id: Option<String>,

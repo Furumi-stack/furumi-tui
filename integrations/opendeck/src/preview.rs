@@ -58,6 +58,7 @@ pub fn fixture() -> Snapshot {
             album: "Hurry Up, We're Dreaming".into(),
             year: Some(2011),
             artwork_id: None,
+            liked: Some(false),
         }),
         devices,
     }
@@ -369,6 +370,34 @@ pub fn write(directory: &Path) -> Result<()> {
     }
     sheet.save(directory.join("all-screens.png"))?;
     appearance(directory, &prepared)?;
+    let now = Instant::now();
+    let mut hearts = RgbImage::from_pixel(4 * 112 + 16, 132, Rgb([24, 27, 32]));
+    for (index, label) in ["Not liked", "Liked", "Unlike fade", "Saved"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut snapshot = fixture();
+        snapshot.track.as_mut().unwrap().liked = Some(index > 0);
+        let mut deck = Deck {
+            screen: Screen::Functions,
+            ..Default::default()
+        };
+        if index >= 2 {
+            deck.heart = Some(crate::heart::Heart {
+                key: "preview-track".into(),
+                liked: false,
+                phase: if index == 2 {
+                    crate::heart::Phase::Fading(now - Duration::from_millis(1500))
+                } else {
+                    crate::heart::Phase::Confirmed(now)
+                },
+            });
+        }
+        let key = render::key_prepared(0, &deck, Some(&snapshot), Some(&prepared), now);
+        render::preview_label(&mut hearts, label, 16 + index as i32 * 112, 5, 104);
+        image::imageops::overlay(&mut hearts, &key, 16 + index as i64 * 112, 28);
+    }
+    hearts.save(directory.join("heart-states.png"))?;
     infobar_backgrounds(directory)?;
     let mut covers = RgbImage::from_pixel(856, 168, Rgb([24, 27, 32]));
     render::preview_label(

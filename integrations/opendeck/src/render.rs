@@ -358,6 +358,24 @@ pub fn key_prepared(
         },
         Screen::Functions => match slot {
             0 => {
+                let liked = snapshot
+                    .and_then(|s| s.track.as_ref())
+                    .and_then(|t| t.liked);
+                let fill = deck
+                    .heart
+                    .as_ref()
+                    .map_or(if liked == Some(true) { 1.0 } else { 0.0 }, |h| h.fill(now));
+                let color = if liked.is_some() { fg } else { [88, 101, 112] };
+                if fill > 0.0 {
+                    let interior = std::array::from_fn(|c| {
+                        (f32::from(role.background[c]) * (1.0 - fill) + f32::from(color[c]) * fill)
+                            .round() as u8
+                    });
+                    icons::draw(&mut im, Icon::HeartFill, interior);
+                }
+                icons::draw(&mut im, Icon::Heart, color);
+            }
+            2 => {
                 if let Some(radio) = &deck.radio {
                     let step = (now.saturating_duration_since(radio.started).as_millis() / 100 % 8)
                         as usize;
@@ -655,6 +673,29 @@ pub fn preview_label(im: &mut RgbImage, value: &str, x: i32, y: i32, width: i32)
 mod tests {
     use super::*;
     use crate::preview::fixture;
+
+    #[test]
+    fn inverted_heart_fade_keeps_black_background_and_stable_outline_after_send() {
+        let now = Instant::now();
+        let mut snapshot = fixture();
+        snapshot.track.as_mut().unwrap().liked = Some(true);
+        let mut deck = Deck {
+            screen: Screen::Functions,
+            ..Default::default()
+        };
+        deck.preferences.invert_colors = true;
+        deck.heart = Some(crate::heart::Heart {
+            key: "preview-track".into(),
+            liked: false,
+            phase: crate::heart::Phase::Fading(now - crate::heart::REMOVE_DELAY),
+        });
+        let faded = key(0, &deck, Some(&snapshot), None, now);
+        assert_eq!(faded.get_pixel(0, 0).0, [0, 0, 0]);
+        deck.heart.as_mut().unwrap().phase = crate::heart::Phase::Waiting("like".into(), now);
+        assert_eq!(key(0, &deck, Some(&snapshot), None, now), faded);
+        deck.heart.as_mut().unwrap().phase = crate::heart::Phase::Confirmed(now);
+        assert_eq!(key(0, &deck, Some(&snapshot), None, now), faded);
+    }
 
     #[test]
     fn two_by_two_cover_preserves_real_gap_and_original_bindings() {

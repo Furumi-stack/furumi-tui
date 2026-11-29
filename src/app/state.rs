@@ -2016,6 +2016,8 @@ pub struct AppState {
     /// Content ids that currently have a local playable file.
     pub local_content_ids: HashSet<String>,
     pub likes_loaded: bool,
+    /// The local and federated markers have both loaded successfully at least once.
+    pub(super) likes_ready: bool,
     pub local_content_ids_loaded: bool,
     pub local_library_stats: Option<Loadable<crate::library::LocalLibraryStats>>,
     pub listen_history: Option<Loadable<Vec<crate::library::ListenHistoryEntry>>>,
@@ -2120,13 +2122,12 @@ impl AppState {
     }
 
     pub fn track_liked(&self, track: &TrackItem) -> bool {
-        if let Some(content_id) = track_content_id(track) {
-            return self.likes.contains(&content_id) || self.fed_likes.contains(&content_id);
-        }
-        track
-            .fed
-            .as_ref()
-            .is_some_and(|fed| self.fed_track_liked(fed))
+        track_content_id(track)
+            .is_some_and(|id| self.likes.contains(&id) || self.fed_likes.contains(&id))
+            || track
+                .fed
+                .as_ref()
+                .is_some_and(|fed| self.fed_likes.contains(&fed.item_id))
     }
 }
 

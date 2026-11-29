@@ -2871,7 +2871,7 @@ fn selected_downloadable_fed_tracks(state: &AppState) -> Vec<crate::federation::
     tracks
 }
 
-fn fed_track_for_download(track: &TrackItem) -> Option<crate::federation::FedTrack> {
+pub(super) fn fed_track_for_download(track: &TrackItem) -> Option<crate::federation::FedTrack> {
     if let Some(fed) = &track.fed {
         return Some(fed.clone());
     }

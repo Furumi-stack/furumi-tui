@@ -96,6 +96,23 @@ support. API transfers back to this computer preserve pause. Existing TUI
 "play here" behavior is unchanged. Jam volume keeps its existing local
 semantics. Commands use the same playback transitions/effects as media keys.
 
+## Likes
+
+`track.liked` is the current music track's state in the user's library.
+Furumi omits the field while likes are loading and for items such as podcast
+episodes. Older servers also omit it. Clients enable the heart when they
+receive a boolean and send the exact `track.key` from that snapshot.
+
+```json
+{"type":"command","id":"deck-42","command":{"type":"set_liked","track_key":"lib:17","liked":true}}
+```
+
+Both `true` and `false` set the requested state. Furumi rejects a key for a
+track that is no longer current and acknowledges a successful save after
+reading the state back from the library. Control and Jam clients edit their
+own personal library. Content-addressed likes use the normal trusted-device
+replication path.
+
 ## Artwork
 
 The optional track `artwork_id` is opaque. Request it with

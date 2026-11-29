@@ -5,6 +5,7 @@ pub(crate) mod control;
 mod enrichment;
 pub mod event;
 pub mod input;
+mod likes;
 pub(crate) mod lyrics;
 #[cfg(test)]
 pub(crate) mod podcast_fixtures;
@@ -47,6 +48,7 @@ const VISUALIZER_TICK_INTERVAL: Duration = Duration::from_millis(50);
 pub struct Runtime {
     pub event_tx: mpsc::UnboundedSender<AppEvent>,
     pub library: Arc<Library>,
+    like_io: Arc<std::sync::Mutex<()>>,
     pub devices: Arc<crate::devices::DeviceSync>,
     pub jam: Arc<crate::jam::JamManager>,
     pub federation: Arc<crate::federation::Federation>,
@@ -468,6 +470,7 @@ pub async fn run(
     let mut runtime = Runtime {
         event_tx,
         library,
+        like_io: Arc::default(),
         devices,
         jam,
         federation,
@@ -1307,14 +1310,7 @@ fn maintenance(state: &mut AppState, runtime: &mut Runtime) {
     // Liked ids load once per session — markers are shown everywhere.
     if !state.likes_loaded {
         state.likes_loaded = true;
-        let library = Arc::clone(&runtime.library);
-        let tx = runtime.event_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let result = library.liked_content_ids().map_err(err_string);
-            let _ = tx.send(AppEvent::LikesLoaded(result));
-            let result = library.fed_like_ids().map_err(err_string);
-            let _ = tx.send(AppEvent::FedLikesLoaded(result));
-        });
+        likes::in_background(runtime, |library, _, tx| likes::reload(library, tx));
     }
     if !state.local_content_ids_loaded {
         state.local_content_ids_loaded = true;
@@ -1875,10 +1871,7 @@ fn perform_effect(state: &mut AppState, runtime: &mut Runtime, effect: Effect) {
             if track_ids.is_empty() && fed_tracks.is_empty() {
                 return;
             }
-            let library = Arc::clone(&runtime.library);
-            let devices = Arc::clone(&runtime.devices);
-            let tx = runtime.event_tx.clone();
-            tokio::task::spawn_blocking(move || {
+            likes::in_background(runtime, move |library, devices, tx| {
                 for track_id in track_ids {
                     let content_id = match library.track_content_id_by_id(track_id) {
                         Ok(Some(content_id)) => content_id,
@@ -1931,12 +1924,7 @@ fn perform_effect(state: &mut AppState, runtime: &mut Runtime, effect: Effect) {
                         }
                     }
                 }
-                let _ = tx.send(AppEvent::LikesLoaded(
-                    library.liked_content_ids().map_err(err_string),
-                ));
-                let _ = tx.send(AppEvent::FedLikesLoaded(
-                    library.fed_like_ids().map_err(err_string),
-                ));
+                likes::reload(library, tx);
             });
         }
         Effect::RemoveFromPlaylist {
@@ -4521,7 +4509,9 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
         }
         AppEvent::LikesLoaded(result) => match result {
             Ok(ids) => {
-                state.likes = ids.into_iter().collect();
+                state.likes = ids.local;
+                state.fed_likes = ids.federated;
+                state.likes_ready = true;
             }
             Err(message) => tracing::warn!(%message, "likes load failed"),
         },
@@ -4550,10 +4540,6 @@ fn handle_app_event(state: &mut AppState, runtime: &mut Runtime, event: AppEvent
                 state.local_content_ids.insert(content_id);
             }
         }
-        AppEvent::FedLikesLoaded(result) => match result {
-            Ok(ids) => state.fed_likes = ids.into_iter().collect(),
-            Err(message) => tracing::warn!(%message, "federated likes load failed"),
-        },
         AppEvent::FedLikeToggled {
             item_id,
             content_id,

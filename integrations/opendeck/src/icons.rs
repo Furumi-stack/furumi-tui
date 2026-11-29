@@ -1,4 +1,4 @@
-//! Genuine Phosphor Fill masks, rasterised at authoring time from the bundled
+//! Phosphor masks, rasterised at authoring time from the bundled
 //! source SVGs. No SVG/Node dependency or OS-specific font is needed at runtime.
 use std::sync::LazyLock;
 
@@ -9,7 +9,7 @@ const COLUMNS: u32 = 8;
 
 static ATLAS: LazyLock<RgbaImage> = LazyLock::new(|| {
     let image = image::load_from_memory(include_bytes!("../assets/icons/phosphor-atlas.png"))
-        .expect("bundled Phosphor Fill alpha atlas must decode")
+        .expect("bundled Phosphor alpha atlas must decode")
         .into_rgba8();
     assert_eq!(
         image.dimensions(),
@@ -39,6 +39,8 @@ pub enum Icon {
     Album,
     Check,
     Unavailable,
+    Heart,
+    HeartFill,
     CoverFrame,
     EnabledFrame,
 }
@@ -148,7 +150,7 @@ pub fn cover_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: [Icon; 18] = [
+    const ALL: [Icon; 20] = [
         Icon::Previous,
         Icon::Play,
         Icon::Pause,
@@ -165,6 +167,8 @@ mod tests {
         Icon::Album,
         Icon::Check,
         Icon::Unavailable,
+        Icon::Heart,
+        Icon::HeartFill,
         Icon::CoverFrame,
         Icon::EnabledFrame,
     ];

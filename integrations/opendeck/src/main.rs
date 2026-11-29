@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod artwork;
 mod client;
+mod heart;
 mod host;
 mod icons;
 mod model;
@@ -76,6 +77,8 @@ impl Surface {
         self.sequence += 1;
         let kind = if matches!(command, Command::Artwork { .. }) {
             "art"
+        } else if matches!(command, Command::SetLiked { .. }) {
+            "like"
         } else {
             "command"
         };
@@ -91,6 +94,7 @@ impl Surface {
         self.keys_dirty = true;
         for deck in self.decks.values_mut() {
             deck.presses.clear();
+            deck.heart = None;
             deck.pending = None;
             deck.radio = None;
             deck.remote = RemoteGate::default();
@@ -137,6 +141,29 @@ impl Surface {
         id.starts_with(&format!("{}-art-", self.session_id))
     }
 
+    fn finish_heart(&mut self, id: &str, accepted: bool, error: Option<&str>) -> bool {
+        if !id.starts_with(&format!("{}-like-", self.session_id)) {
+            return false;
+        }
+        for deck in self.decks.values_mut() {
+            let Some(heart) = &mut deck.heart else {
+                continue;
+            };
+            if !matches!(&heart.phase, heart::Phase::Waiting(request, _) if request == id) {
+                continue;
+            }
+            let now = Instant::now();
+            if accepted {
+                heart.phase = heart::Phase::Confirmed(now);
+            } else {
+                deck.heart = None;
+                deck.notice = Some((error.unwrap_or("Could not update like").to_owned(), now));
+            }
+            self.keys_dirty = true;
+        }
+        true
+    }
+
     fn host_event(&mut self, event: host::Event) -> Option<ClientMessage> {
         self.keys_dirty = true;
         match event.event.as_str() {
@@ -179,6 +206,14 @@ impl Surface {
                 if let Some(instance) = self.instances.remove(&event.context) {
                     if let Some(deck) = self.decks.get_mut(&instance.device) {
                         deck.presses.remove(&event.context);
+                        if instance.slot == Some(0)
+                            && deck
+                                .heart
+                                .as_ref()
+                                .is_some_and(|h| matches!(h.phase, heart::Phase::Fading(_)))
+                        {
+                            deck.heart = None;
+                        }
                     }
                     self.sent.remove(&event.context);
                     if !self.instances.values().any(|i| i.device == instance.device) {
@@ -208,6 +243,16 @@ impl Surface {
                 let instance = self.instances.get(&event.context)?.clone();
                 let deck = self.decks.get_mut(&instance.device)?;
                 let binding = deck.presses.remove(&event.context)?;
+                if matches!(binding, model::Binding::Heart { .. })
+                    && self.decks.values().any(|d| {
+                        d.heart.as_ref().is_some_and(|h| {
+                            matches!(h.phase, heart::Phase::Waiting(..) | heart::Phase::Sending)
+                        })
+                    })
+                {
+                    return None;
+                }
+                let deck = self.decks.get_mut(&instance.device)?;
                 let command = deck.release(binding, self.snapshot.as_ref())?;
                 let transfer = if let Command::Transfer { device_id } = &command {
                     Some(device_id.clone())
@@ -221,6 +266,11 @@ impl Surface {
                 let wait_remote = conflicts_with_remote_playback(&command) && !radio;
                 let radio_baseline = self.snapshot.as_ref().map_or(0, |s| s.radio.id);
                 let (id, message) = self.request(command);
+                if let Some(h) = self.decks.get_mut(&instance.device)?.heart.as_mut()
+                    && matches!(h.phase, heart::Phase::Sending)
+                {
+                    h.phase = heart::Phase::Waiting(id.clone(), Instant::now());
+                }
                 if wait_remote && let Some(snapshot) = &self.snapshot {
                     self.remote.begin(snapshot, id.clone(), Instant::now());
                     for deck in self.decks.values_mut() {
@@ -245,6 +295,71 @@ impl Surface {
             }
             _ => None,
         }
+    }
+
+    fn heart_tick(&mut self, now: Instant) -> Vec<ClientMessage> {
+        let track = self.snapshot.as_ref().and_then(|s| s.track.as_ref());
+        let mut commands = Vec::new();
+        for (device, deck) in &mut self.decks {
+            let Some(h) = deck.heart.as_mut() else {
+                continue;
+            };
+            if !matches!(deck.screen, model::Screen::Functions)
+                || track.is_none_or(|t| t.key != h.key || t.liked.is_none())
+                || now.saturating_duration_since(self.snapshot_at) > Duration::from_secs(3)
+            {
+                deck.heart = None;
+                self.keys_dirty = true;
+                continue;
+            }
+            if matches!(h.phase, heart::Phase::Fading(_))
+                && track.is_some_and(|t| t.liked == Some(h.liked))
+            {
+                h.phase = heart::Phase::Confirmed(now);
+                self.keys_dirty = true;
+            }
+            if let heart::Phase::Confirmed(start) = h.phase {
+                if now.saturating_duration_since(start) >= heart::SAVED_DISPLAY {
+                    deck.heart = None;
+                    deck.screen = model::Screen::Player;
+                    self.keys_dirty = true;
+                }
+                continue;
+            }
+            if let heart::Phase::Waiting(_, start) = h.phase
+                && now.saturating_duration_since(start) >= heart::RESULT_TIMEOUT
+            {
+                deck.heart = None;
+                deck.notice = Some(("Like update timed out".into(), now));
+                self.keys_dirty = true;
+                continue;
+            }
+            if let Some(command) = h.due(now) {
+                commands.push((device.clone(), command));
+            }
+        }
+        let mut messages = Vec::new();
+        for (device, command) in commands {
+            if self.decks.iter().any(|(other, d)| {
+                other != &device
+                    && d.heart
+                        .as_ref()
+                        .is_some_and(|h| matches!(h.phase, heart::Phase::Waiting(..)))
+            }) {
+                self.decks.get_mut(&device).unwrap().heart = None;
+                continue;
+            }
+            let (id, message) = self.request(command);
+            if let Some(heart) = self
+                .decks
+                .get_mut(&device)
+                .and_then(|deck| deck.heart.as_mut())
+            {
+                heart.phase = heart::Phase::Waiting(id, now);
+                messages.push(message);
+            }
+        }
+        messages
     }
 
     fn write_settings(&mut self, value: Value) {
@@ -326,6 +441,9 @@ impl Surface {
                 accepted,
                 error,
             } => {
+                if self.finish_heart(&id, accepted, error.as_deref()) {
+                    return None;
+                }
                 if self.artwork_request_id(&id) {
                     if !accepted {
                         self.artwork.reject(&id);
@@ -463,7 +581,10 @@ impl Surface {
                             (slot == 0 && deck.artwork_loading.is_some())
                                 || (slot == 2 && deck.remote.waiting(self.snapshot.as_ref()))
                         }
-                        model::Screen::Functions => slot == 0 && deck.radio.is_some(),
+                        model::Screen::Functions => {
+                            (slot == 2 && deck.radio.is_some())
+                                || (slot == 0 && deck.heart.is_some())
+                        }
                         model::Screen::Devices { .. } => slot < 6,
                     };
                     if !self.keys_dirty && !animated {
@@ -637,7 +758,13 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
             }
             let artwork = surface.artwork_request(Instant::now());
             let spectrum = surface.spectrum_request();
-            for command in command.into_iter().chain(artwork).chain(spectrum) {
+            let hearts = surface.heart_tick(Instant::now());
+            for command in command
+                .into_iter()
+                .chain(artwork)
+                .chain(spectrum)
+                .chain(hearts)
+            {
                 if let Err(error) = command_tx.try_send(command) {
                     match error.into_inner() {
                         ClientMessage::SubscribeSpectrum { enabled } => {
@@ -645,6 +772,9 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                             continue;
                         }
                         ClientMessage::Command { id, .. } => {
+                            if surface.finish_heart(&id, false, Some("Command not sent")) {
+                                continue;
+                            }
                             if surface.artwork_request_id(&id) {
                                 surface.artwork.reject(&id);
                                 surface.keys_dirty = true;
@@ -702,6 +832,208 @@ mod tests {
         surface.update(snapshot_update(snapshot));
         surface.host_event(serde_json::from_value(json!({"event":"willAppear","action":host::INFOBAR,"context":"infobar","device":"deck-1","payload":{"controller":"Infobar","coordinates":{"row":0,"column":0}}})).unwrap());
         surface
+    }
+
+    #[test]
+    fn heart_result_is_correlated_and_confirmed_display_returns_after_half_second() {
+        let mut surface = Surface::new();
+        surface.update(snapshot_update(preview::fixture()));
+        surface.host_event(event("willAppear", 0));
+        surface.host_event(event("keyDown", 0));
+        surface.host_event(event("keyUp", 0));
+        surface.host_event(event("keyDown", 0));
+        let Some(ClientMessage::Command {
+            id,
+            command:
+                Command::SetLiked {
+                    track_key,
+                    liked: true,
+                },
+        }) = surface.host_event(event("keyUp", 0))
+        else {
+            panic!("heart should like immediately")
+        };
+        assert_eq!(track_key, "preview-track");
+        surface.host_event(event("keyDown", 0));
+        assert!(surface.host_event(event("keyUp", 0)).is_none());
+        surface.update(client::Update::Message(Box::new(ServerMessage::Result {
+            id: "stale".into(),
+            accepted: true,
+            error: None,
+        })));
+        assert!(matches!(
+            surface.decks["deck-1"].heart.as_ref().unwrap().phase,
+            heart::Phase::Waiting(..)
+        ));
+        surface.update(client::Update::Message(Box::new(ServerMessage::Result {
+            id: id.clone(),
+            accepted: true,
+            error: None,
+        })));
+        let heart::Phase::Confirmed(start) = surface.decks["deck-1"].heart.as_ref().unwrap().phase
+        else {
+            panic!()
+        };
+        surface.heart_tick(start + Duration::from_millis(499));
+        assert!(matches!(
+            surface.decks["deck-1"].screen,
+            model::Screen::Functions
+        ));
+        surface.heart_tick(start + Duration::from_millis(500));
+        assert!(matches!(
+            surface.decks["deck-1"].screen,
+            model::Screen::Player
+        ));
+    }
+
+    #[test]
+    fn fading_unlike_observes_external_save_and_hidden_cover_cancels_before_send() {
+        for hidden in [false, true] {
+            let mut surface = Surface::new();
+            let mut snapshot = preview::fixture();
+            snapshot.track.as_mut().unwrap().liked = Some(true);
+            surface.update(snapshot_update(snapshot.clone()));
+            surface.host_event(event("willAppear", 0));
+            surface.host_event(serde_json::from_value(json!({"event":"willAppear","action":host::INFOBAR,"context":"infobar","device":"deck-1","payload":{"controller":"Infobar","coordinates":{"row":0,"column":0}}})).unwrap());
+            surface.host_event(event("keyDown", 0));
+            surface.host_event(event("keyUp", 0));
+            surface.host_event(event("keyDown", 0));
+            surface.host_event(event("keyUp", 0));
+            let now = Instant::now();
+            if hidden {
+                surface.host_event(event("willDisappear", 0));
+                assert!(surface.decks["deck-1"].heart.is_none());
+            } else {
+                snapshot.track.as_mut().unwrap().liked = Some(false);
+                surface.update(snapshot_update(snapshot));
+            }
+            assert!(surface.heart_tick(now).is_empty());
+            if !hidden {
+                assert!(matches!(
+                    surface.decks["deck-1"].heart.as_ref().unwrap().phase,
+                    heart::Phase::Confirmed(_)
+                ));
+            }
+            surface.snapshot_at = now + Duration::from_secs(4);
+            assert!(surface.heart_tick(now + Duration::from_secs(4)).is_empty());
+        }
+    }
+
+    #[test]
+    fn likes_are_independent_of_control_transport_gate() {
+        let command = Command::SetLiked {
+            track_key: "preview-track".into(),
+            liked: true,
+        };
+        assert!(!conflicts_with_remote_playback(&command));
+        let mut surface = Surface::new();
+        let mut snapshot = preview::fixture();
+        snapshot.role = furumi_control_protocol::Role::Control;
+        snapshot.active_device_id = Some("laptop".into());
+        surface
+            .remote
+            .begin(&snapshot, "transport".into(), Instant::now());
+        surface.update(snapshot_update(snapshot));
+        surface.host_event(event("willAppear", 0));
+        surface.host_event(event("keyDown", 0));
+        surface.host_event(event("keyUp", 0));
+        surface.host_event(event("keyDown", 0));
+        let Some(ClientMessage::Command { id, command: sent }) =
+            surface.host_event(event("keyUp", 0))
+        else {
+            panic!("expected a like request")
+        };
+        assert_eq!(sent, command);
+        assert!(surface.finish_heart(&id, false, Some("Command not sent")));
+        assert!(surface.decks["deck-1"].heart.is_none());
+        assert!(surface.remote.waiting(surface.snapshot.as_ref()));
+    }
+
+    #[test]
+    fn heart_unlike_timer_is_drained_once_by_runtime_and_other_decks_cannot_duplicate() {
+        let mut surface = Surface::new();
+        let mut snapshot = preview::fixture();
+        snapshot.track.as_mut().unwrap().liked = Some(true);
+        surface.update(snapshot_update(snapshot));
+        surface.host_event(event("willAppear", 0));
+        surface.host_event(event("keyDown", 0));
+        surface.host_event(event("keyUp", 0));
+        surface.host_event(event("keyDown", 0));
+        surface.host_event(event("keyUp", 0));
+        let heart::Phase::Fading(start) = surface.decks["deck-1"].heart.as_ref().unwrap().phase
+        else {
+            panic!()
+        };
+        let due = start + Duration::from_secs(3);
+        surface.snapshot_at = due;
+        let other = model::Deck {
+            screen: model::Screen::Functions,
+            heart: surface.decks["deck-1"].heart.clone(),
+            ..Default::default()
+        };
+        surface.decks.insert("other".into(), other);
+        let messages = surface.heart_tick(due);
+        assert_eq!(messages.len(), 1);
+        assert!(surface.heart_tick(due).is_empty());
+        let ClientMessage::Command {
+            id,
+            command: Command::SetLiked { liked: false, .. },
+        } = messages.into_iter().next().unwrap()
+        else {
+            panic!()
+        };
+        surface.update(client::Update::Message(Box::new(ServerMessage::Result {
+            id: id.clone(),
+            accepted: false,
+            error: Some("Save failed".into()),
+        })));
+        assert!(surface.decks.values().all(|d| d.heart.is_none()));
+        surface.update(client::Update::Message(Box::new(ServerMessage::Result {
+            id,
+            accepted: true,
+            error: None,
+        })));
+        assert!(surface.decks.values().all(|d| d.heart.is_none()));
+        let mut legacy = preview::fixture();
+        legacy.track.as_mut().unwrap().liked = None;
+        assert_eq!(
+            surface.decks["deck-1"].binding(0, Some(&legacy)),
+            model::Binding::Disabled
+        );
+    }
+
+    #[test]
+    fn delayed_unlike_cancels_on_track_change_navigation_and_disconnect() {
+        for cancel in 0..3 {
+            let mut surface = Surface::new();
+            let mut snapshot = preview::fixture();
+            snapshot.track.as_mut().unwrap().liked = Some(true);
+            surface.update(snapshot_update(snapshot.clone()));
+            surface.host_event(event("willAppear", 0));
+            surface.host_event(event("willAppear", 7));
+            surface.host_event(event("keyDown", 0));
+            surface.host_event(event("keyUp", 0));
+            surface.host_event(event("keyDown", 0));
+            assert!(surface.host_event(event("keyUp", 0)).is_none());
+            assert!(surface.decks["deck-1"].heart.is_some());
+            match cancel {
+                0 => {
+                    snapshot.track.as_mut().unwrap().key = "new".into();
+                    surface.update(snapshot_update(snapshot));
+                }
+                1 => {
+                    surface.host_event(event("keyDown", 7));
+                    surface.host_event(event("keyUp", 7));
+                }
+                _ => surface.disconnect(),
+            }
+            assert!(
+                surface
+                    .heart_tick(Instant::now() + Duration::from_secs(3))
+                    .is_empty()
+            );
+            assert!(surface.decks["deck-1"].heart.is_none());
+        }
     }
 
     #[test]

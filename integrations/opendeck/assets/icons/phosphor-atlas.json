@@ -133,7 +133,7 @@
       "height": 96
     },
     {
-      "name": "CoverFrame",
+      "name": "Heart",
       "index": 16,
       "x": 0,
       "y": 192,
@@ -141,7 +141,7 @@
       "height": 96
     },
     {
-      "name": "EnabledFrame",
+      "name": "HeartFill",
       "index": 17,
       "x": 96,
       "y": 192,
@@ -149,7 +149,7 @@
       "height": 96
     },
     {
-      "name": "Spinner0",
+      "name": "CoverFrame",
       "index": 18,
       "x": 192,
       "y": 192,
@@ -157,7 +157,7 @@
       "height": 96
     },
     {
-      "name": "Spinner1",
+      "name": "EnabledFrame",
       "index": 19,
       "x": 288,
       "y": 192,
@@ -165,7 +165,7 @@
       "height": 96
     },
     {
-      "name": "Spinner2",
+      "name": "Spinner0",
       "index": 20,
       "x": 384,
       "y": 192,
@@ -173,7 +173,7 @@
       "height": 96
     },
     {
-      "name": "Spinner3",
+      "name": "Spinner1",
       "index": 21,
       "x": 480,
       "y": 192,
@@ -181,7 +181,7 @@
       "height": 96
     },
     {
-      "name": "Spinner4",
+      "name": "Spinner2",
       "index": 22,
       "x": 576,
       "y": 192,
@@ -189,7 +189,7 @@
       "height": 96
     },
     {
-      "name": "Spinner5",
+      "name": "Spinner3",
       "index": 23,
       "x": 672,
       "y": 192,
@@ -197,7 +197,7 @@
       "height": 96
     },
     {
-      "name": "Spinner6",
+      "name": "Spinner4",
       "index": 24,
       "x": 0,
       "y": 288,
@@ -205,9 +205,25 @@
       "height": 96
     },
     {
-      "name": "Spinner7",
+      "name": "Spinner5",
       "index": 25,
       "x": 96,
+      "y": 288,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner6",
+      "index": 26,
+      "x": 192,
+      "y": 288,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "name": "Spinner7",
+      "index": 27,
+      "x": 288,
       "y": 288,
       "width": 96,
       "height": 96
@@ -238,6 +254,11 @@
       "file": "phosphor-fill/fast-forward.svg",
       "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/fast-forward-fill.svg",
       "sha256": "8be39d806d46384a635c53ffef51e9c19f91fcbb54901fc52c59ee290edbaf8b"
+    },
+    {
+      "file": "phosphor-fill/heart.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/heart-fill.svg",
+      "sha256": "d90560d4f762f1b345bd2322cd1ef696926ffa74b0c1396933b6d926faf8341e"
     },
     {
       "file": "phosphor-fill/music-note-simple.svg",
@@ -303,6 +324,11 @@
       "file": "phosphor-fill/vinyl-record.svg",
       "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/vinyl-record-fill.svg",
       "sha256": "92552f12cb4dd696977bd7fe04e2a7d35f57fb5e265de8091a817d45433e2296"
+    },
+    {
+      "file": "phosphor-regular/heart.svg",
+      "url": "https://raw.githubusercontent.com/phosphor-icons/core/main/assets/regular/heart.svg",
+      "sha256": "312dee73d1d969631d5498012f619ccf4edbdf31e1be3e65af4f4f1b3ac1b2dd"
     }
   ],
   "license": "MIT",

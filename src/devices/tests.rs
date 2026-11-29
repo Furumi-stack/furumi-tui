@@ -459,8 +459,6 @@ fn queued_command_loses_its_fence_when_another_owner_wins() {
 static NEXT_TEST_DB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn test_sync() -> DeviceSync {
-    let conn = Connection::open_in_memory().unwrap();
-    init_schema(&conn).unwrap();
     let unique = NEXT_TEST_DB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let library_path = std::env::temp_dir().join(format!(
         "furumi-devices-test-{}-{}-{}.sqlite3",
@@ -468,16 +466,24 @@ fn test_sync() -> DeviceSync {
         now_ms(),
         unique
     ));
-    let sync = DeviceSync {
-        _identity_lock: None,
-        conn: Arc::new(std::sync::Mutex::new(conn)),
-        library: Arc::new(Library::open(&library_path).unwrap()),
-        event_tx: Arc::new(std::sync::Mutex::new(None)),
-        playback: Arc::new(std::sync::Mutex::new(PlaybackShared::default())),
-        podcasts: Default::default(),
-    };
-    sync.ensure_identity().unwrap();
-    sync
+    DeviceSync::with_test_library(Arc::new(Library::open(&library_path).unwrap()))
+}
+
+impl DeviceSync {
+    pub(crate) fn with_test_library(library: Arc<Library>) -> Self {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let sync = Self {
+            _identity_lock: None,
+            conn: Arc::new(std::sync::Mutex::new(conn)),
+            library,
+            event_tx: Default::default(),
+            playback: Default::default(),
+            podcasts: Default::default(),
+        };
+        sync.ensure_identity().unwrap();
+        sync
+    }
 }
 
 #[test]

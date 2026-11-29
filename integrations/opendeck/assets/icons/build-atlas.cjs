@@ -28,12 +28,14 @@ const specs = [
   ['Album', 'music-note-simple', 56, 48, 48],
   ['Check', 'check', 20, 80, 13],
   ['Unavailable', 'prohibit', 20, 80, 13],
+  ['Heart', 'heart', 56, 48, 48, 'regular'],
+  ['HeartFill', 'heart', 56, 48, 48],
   ['CoverFrame', null, 0, 0, 0],
   ['EnabledFrame', null, 0, 0, 0],
 ];
 
-function glyph(name, size, centreX, centreY) {
-  const filename = path.join(__dirname, 'phosphor-fill', `${name}.svg`);
+function glyph(name, size, centreX, centreY, weight = 'fill') {
+  const filename = path.join(__dirname, `phosphor-${weight}`, `${name}.svg`);
   const original = fs.readFileSync(filename, 'utf8');
 
   // Preserve the official paths. Only set viewport, placement and colour.
@@ -48,11 +50,11 @@ function glyph(name, size, centreX, centreY) {
   });
 }
 
-const tiles = specs.map(([id, name, size, centreX, centreY]) => ({
+const tiles = specs.map(([id, name, size, centreX, centreY, weight]) => ({
   id,
   // The frame is custom: 4 px outside inset, 4 px stroke, outside radius 10 px.
   content: name
-    ? glyph(name, size, centreX, centreY)
+    ? glyph(name, size, centreX, centreY, weight)
     : id === 'CoverFrame'
       ? '<rect x="5" y="5" width="86" height="86" rx="9" fill="none" stroke="white" stroke-width="2"/>'
       : '<rect x="6" y="6" width="84" height="84" rx="8" fill="none" stroke="white" stroke-width="4"/>',
@@ -67,8 +69,8 @@ for (let step = 0; step < 8; step++) {
 
 let svg = [
   '<svg xmlns="http://www.w3.org/2000/svg" width="768" height="384" viewBox="0 0 768 384">',
-  '<title>Furumi / Phosphor Fill alpha atlas</title>',
-  '<desc>96px cells, eight columns. White alpha masks recoloured by the Rust renderer. Original Phosphor Fill SVG geometry. Custom enabled frame.</desc>',
+  '<title>Furumi / Phosphor alpha atlas</title>',
+  '<desc>96px cells, eight columns. White alpha masks recoloured by the Rust renderer. Original Phosphor Fill and Regular SVG geometry. Custom frames.</desc>',
 ].join('');
 const metadata = [];
 
@@ -122,18 +124,20 @@ for (let position = 0; position < tileSize; position++) {
   }
 }
 
-const sourceDirectory = path.join(__dirname, 'phosphor-fill');
-const filenames = fs.readdirSync(sourceDirectory)
-  .filter(name => name.endsWith('.svg'))
-  .sort();
-const sources = filenames.map(filename => {
-  const data = fs.readFileSync(path.join(sourceDirectory, filename));
-  const name = filename.slice(0, -4);
-  return {
-    file: `phosphor-fill/${filename}`,
-    url: `https://raw.githubusercontent.com/phosphor-icons/core/main/assets/fill/${name}-fill.svg`,
-    sha256: crypto.createHash('sha256').update(data).digest('hex'),
-  };
+const sources = ['fill', 'regular'].flatMap(weight => {
+  const directory = `phosphor-${weight}`;
+  const files = fs.readdirSync(path.join(__dirname, directory))
+    .filter(name => name.endsWith('.svg'))
+    .sort();
+  return files.map(filename => {
+    const file = `${directory}/${filename}`;
+    const upstream = weight === 'regular' ? filename : filename.replace('.svg', '-fill.svg');
+    return {
+      file,
+      url: `https://raw.githubusercontent.com/phosphor-icons/core/main/assets/${weight}/${upstream}`,
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, file))).digest('hex'),
+    };
+  });
 });
 
 const atlasMetadata = {

@@ -62,8 +62,17 @@ the full release cover and opens Functions. A music-note icon appears when a cov
 is unavailable. The Devices key inside Functions shows the role and current
 audio owner.
 
-Functions has **Radio** at the top left, **Devices** beside it, and a compact back caret
-at the bottom right. Other cells are blank. Radio starts Furumi's similarity
+The top row of Functions starts with **Like**, **Devices**, and **Radio**.
+The back caret is at the bottom right. The Like key sits directly under the
+album-cover key, so two taps on that physical key like the playing track.
+A filled heart marks a liked track. To remove the like, tap the heart and let
+the fill fade for three seconds, or tap again during the fade to remove it
+immediately. Leaving Functions or changing tracks cancels a pending fade.
+After Furumi saves the change, the heart shows the new state for half a second
+and the deck returns to playback. The heart is dimmed for podcast episodes
+and when the connected player does not supply a liked state.
+
+Radio starts Furumi's similarity
 radio; its key shows an animated spinner while local/federation results are
 collected and the first track is prepared. It returns to the player only for a
 new radio operation that Furumi reports as actually playing, never merely on
