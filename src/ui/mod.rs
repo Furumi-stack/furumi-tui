@@ -949,8 +949,7 @@ fn player_right_line(state: &AppState, width: u16) -> (Line<'static>, u16) {
             ));
         }
     }
-    // Keep a gap between the flags and the username block to the right.
-    spans.push(Span::raw("  "));
+    // The federation badge supplies its own leading space.
     (
         Line::from(spans),
         volume_offset.min(usize::from(u16::MAX)) as u16,

@@ -1486,7 +1486,28 @@ fn draw_track_info(
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
 
-    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let can_share = crate::share::track_can_share(track);
+    let can_similar = state.similarity.settings.enabled
+        && tracks
+            .iter()
+            .all(|t| !t.is_podcast() && t.id >= 0 && !t.file_path.is_empty());
+    let mut hints = vec!["j/k scroll"];
+    if tracks.len() > 1 {
+        hints.push("←/→ track");
+    }
+    if can_similar {
+        hints.extend(["s similar", "r radio"]);
+    }
+    if can_share {
+        hints.push("c copy link");
+    }
+    hints.extend(["a artist", "esc"]);
+    let hint = Paragraph::new(Line::styled(hints.join(" · "), theme::dim()))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    let footer_height = hint.line_count(inner.width).min(3) as u16;
+    let [body, footer] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(footer_height)]).areas(inner);
     let lines = track_info_lines(track);
     let max_scroll = lines.len().saturating_sub(usize::from(body.height));
     frame.render_widget(
@@ -1496,30 +1517,7 @@ fn draw_track_info(
         body,
     );
 
-    let can_share = crate::share::track_can_share(track);
-    let can_similar =
-        state.similarity.settings.enabled && track.id >= 0 && !track.file_path.is_empty();
-    let hint = if tracks.len() > 1 && can_share && can_similar {
-        "j/k scroll · h/left previous · l/right next · a artist · s similar · c copy link · esc"
-    } else if tracks.len() > 1 && can_share {
-        "j/k scroll · h/left previous · l/right next · a artist · c copy frid link · esc close"
-    } else if tracks.len() > 1 && can_similar {
-        "j/k scroll · h/left previous · l/right next · a artist · s similar · esc close"
-    } else if tracks.len() > 1 {
-        "j/k scroll · h/left previous · l/right next · a artist · esc close"
-    } else if can_share && can_similar {
-        "j/k scroll · a artist · s similar · c copy link · esc close"
-    } else if can_share {
-        "j/k scroll · a artist · c copy frid link · esc close"
-    } else if can_similar {
-        "j/k scroll · a artist · s similar · esc close"
-    } else {
-        "j/k scroll · a artist · esc close"
-    };
-    frame.render_widget(
-        Paragraph::new(Line::styled(hint, theme::dim())).alignment(Alignment::Center),
-        footer,
-    );
+    frame.render_widget(hint, footer);
 }
 
 fn draw_track_artists(

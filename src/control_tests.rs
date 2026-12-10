@@ -52,7 +52,15 @@ fn older_local_snapshots_do_not_advertise_liked_radio() {
             .remove("liked_radio_supported"),
         Some(true.into())
     );
+    assert_eq!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("radio_picker_supported"),
+        Some(true.into())
+    );
     let decoded: Snapshot = serde_json::from_value(legacy).unwrap();
+    assert!(!decoded.radio_picker_supported);
     assert!(!decoded.liked_radio_supported);
     assert!(decoded.radio.request_id.is_none());
 }
@@ -80,7 +88,12 @@ async fn connect_with_spectrum(
     let (commands, queue) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
-        let _ = session(socket, "secret", receiver, commands, covers, frames).await;
+        let library =
+            Arc::new(crate::library::Library::open(std::path::Path::new(":memory:")).unwrap());
+        let _ = session(
+            socket, "secret", receiver, commands, covers, frames, library,
+        )
+        .await;
     });
     let socket = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
         .await

@@ -585,6 +585,7 @@ pub enum TrackSelectionScope {
     Queue,
     /// The unified local + federated similar-track result list.
     SimilaritySearch,
+    LocalSearch,
     /// The federated section of the search results (its tracks).
     FedSearch,
     /// The tracklist of the open federated release view.
@@ -593,14 +594,12 @@ pub enum TrackSelectionScope {
     FedAppearsOn,
 }
 
-/// Vim-like Shift-V selection for line-oriented track lists. The selected
-/// range is always contiguous: anchor is where visual mode started, cursor is
-/// extended by normal navigation.
+/// Marked rows plus an optional range extended by cursor movement.
 #[derive(Debug, Clone, Default)]
 pub struct TrackSelection {
     pub scope: Option<TrackSelectionScope>,
-    pub anchor: usize,
-    pub cursor: usize,
+    range: Option<(usize, usize)>,
+    marked: std::collections::BTreeSet<usize>,
 }
 
 impl TrackSelection {
@@ -613,39 +612,68 @@ impl TrackSelection {
     }
 
     pub fn start(&mut self, scope: TrackSelectionScope, cursor: usize) {
+        if !self.is_active_for(&scope) {
+            self.clear();
+        }
         self.scope = Some(scope);
-        self.anchor = cursor;
-        self.cursor = cursor;
+        self.range = Some((cursor, cursor));
+    }
+
+    pub fn extending(&self) -> bool {
+        self.range.is_some()
+    }
+
+    pub fn toggle_row(&mut self, scope: TrackSelectionScope, cursor: usize) {
+        if !self.is_active_for(&scope) {
+            self.clear();
+        }
+        self.scope = Some(scope);
+        if let Some((a, b)) = self.range.take() {
+            self.marked.extend(a.min(b)..=a.max(b));
+        }
+        if !self.marked.insert(cursor) {
+            self.marked.remove(&cursor);
+        }
+        if self.marked.is_empty() {
+            self.clear();
+        }
     }
 
     pub fn clear(&mut self) {
-        self.scope = None;
-        self.anchor = 0;
-        self.cursor = 0;
+        *self = Self::default();
     }
 
     pub fn set_cursor(&mut self, scope: TrackSelectionScope, cursor: usize) {
-        if self.scope.as_ref() == Some(&scope) {
-            self.cursor = cursor;
+        if self.is_active_for(&scope)
+            && let Some((_, end)) = &mut self.range
+        {
+            *end = cursor;
         }
+    }
+
+    pub fn shift(&mut self, up: bool) {
+        let shift = |i: usize| if up { i.saturating_sub(1) } else { i + 1 };
+        self.range = self.range.map(|(a, b)| (shift(a), shift(b)));
+        self.marked = self.marked.iter().copied().map(shift).collect();
     }
 
     pub fn contains(&self, scope: &TrackSelectionScope, index: usize) -> bool {
-        if self.scope.as_ref() != Some(scope) {
-            return false;
-        }
-        let start = self.anchor.min(self.cursor);
-        let end = self.anchor.max(self.cursor);
-        (start..=end).contains(&index)
+        self.is_active_for(scope)
+            && (self.marked.contains(&index)
+                || self
+                    .range
+                    .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&index)))
     }
 
     pub fn indices(&self, scope: &TrackSelectionScope, len: usize) -> Option<Vec<usize>> {
-        if len == 0 || self.scope.as_ref() != Some(scope) {
+        if !self.is_active_for(scope) || len == 0 {
             return None;
         }
-        let start = self.anchor.min(self.cursor).min(len - 1);
-        let end = self.anchor.max(self.cursor).min(len - 1);
-        Some((start..=end).collect())
+        let mut rows: std::collections::BTreeSet<_> = self.marked.range(..len).copied().collect();
+        if let Some((a, b)) = self.range {
+            rows.extend(a.min(b)..=a.max(b).min(len - 1));
+        }
+        Some(rows.into_iter().collect())
     }
 }
 
@@ -1484,12 +1512,8 @@ pub struct SearchState {
     /// The podcast search in the discovery overlay is running (separately,
     /// so the music results never wait for it).
     pub fed_podcasts_loading: bool,
-    /// Present only for a track-seeded search; text-search refreshes must not
-    /// replace this page with a title query.
-    pub similarity_source: Option<i64>,
-    /// The source is pinned at row zero; candidates below it are globally
-    /// ranked across the local library and federation.
-    pub similarity_source_track: Option<TrackItem>,
+    /// Seeds pinned above the local and federated matches.
+    pub similarity_sources: Vec<TrackItem>,
     pub similarity_tracks: Vec<SimilaritySearchHit>,
     pub similarity_stats: Option<crate::federation::SimilaritySearchStats>,
     pub similarity_error: Option<String>,
@@ -1515,48 +1539,44 @@ impl SearchState {
     }
 
     pub fn similarity_len(&self) -> usize {
-        usize::from(self.similarity_source_track.is_some()) + self.similarity_tracks.len()
+        self.similarity_sources.len() + self.similarity_tracks.len()
     }
 
     pub fn similarity_track(&self, index: usize) -> Option<TrackItem> {
-        if index == 0 {
-            return self.similarity_source_track.clone();
+        if let Some(track) = self.similarity_sources.get(index) {
+            return Some(track.clone());
         }
         self.similarity_tracks
-            .get(index.checked_sub(1)?)
+            .get(index.checked_sub(self.similarity_sources.len())?)
             .map(SimilaritySearchHit::track_item)
     }
 
     pub fn similarity_fed_track(&self, index: usize) -> Option<&crate::federation::FedTrack> {
         self.similarity_tracks
-            .get(index.checked_sub(1)?)?
+            .get(index.checked_sub(self.similarity_sources.len())?)?
             .federated_track()
     }
 
     pub fn similarity_key(&self, index: usize) -> Option<String> {
-        if index == 0 {
-            return self
-                .similarity_source_track
-                .as_ref()
-                .map(|track| format!("source:{}", track.id));
+        if let Some(track) = self.similarity_sources.get(index) {
+            return Some(format!("source:{}", track.key()));
         }
         self.similarity_tracks
-            .get(index.checked_sub(1)?)
+            .get(index.checked_sub(self.similarity_sources.len())?)
             .map(SimilaritySearchHit::content_key)
     }
 
     pub fn similarity_index_for_key(&self, key: &str) -> Option<usize> {
-        if self
-            .similarity_source_track
-            .as_ref()
-            .is_some_and(|track| key == format!("source:{}", track.id))
-        {
-            return Some(0);
+        if let Some(source) = key.strip_prefix("source:") {
+            return self
+                .similarity_sources
+                .iter()
+                .position(|t| t.key().to_string() == source);
         }
         self.similarity_tracks
             .iter()
             .position(|hit| hit.content_key() == key)
-            .map(|index| index + 1)
+            .map(|i| i + self.similarity_sources.len())
     }
 }
 

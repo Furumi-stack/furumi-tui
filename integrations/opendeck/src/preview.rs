@@ -52,6 +52,7 @@ pub fn fixture() -> Snapshot {
         remote_command: Some(Default::default()),
         spectrum_supported: false,
         liked_radio_supported: true,
+        radio_picker_supported: true,
         track: Some(Track {
             key: "preview-track".into(),
             title: "Midnight City".into(),

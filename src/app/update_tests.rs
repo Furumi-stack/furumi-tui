@@ -509,7 +509,14 @@ fn liked_radio_uses_the_selected_seed_from_idle_and_waits_for_playback() {
     state.player.current = None;
     state.player.playing = false;
     state.player.queue.clear();
-    radio::begin(&mut state, test_track(3).content_id, "from-idle".into()).unwrap();
+    radio::begin(
+        &mut state,
+        test_track(3)
+            .content_id
+            .map(|k| radio::Seed::Liked(vec![k])),
+        "from-idle".into(),
+    )
+    .unwrap();
     let id = state.radio.status.id;
     assert!(state.player.current.is_none());
     assert!(state.player.queue.is_empty());
@@ -546,7 +553,14 @@ fn reroll_only_supersedes_the_matching_liked_search_and_preserves_newer_playback
     assert!(!radio::supersede(&mut state, "regular"));
 
     let mut state = radio_state();
-    radio::begin(&mut state, test_track(3).content_id, "first".into()).unwrap();
+    radio::begin(
+        &mut state,
+        test_track(3)
+            .content_id
+            .map(|k| radio::Seed::Liked(vec![k])),
+        "first".into(),
+    )
+    .unwrap();
     let first = state.radio.status.id;
     assert!(!radio::supersede(&mut state, "another-client"));
     assert!(radio::supersede(&mut state, "first"));
@@ -555,7 +569,14 @@ fn reroll_only_supersedes_the_matching_liked_search_and_preserves_newer_playback
         first,
         Ok(vec![radio_hit(4, 0.9)])
     ));
-    radio::begin(&mut state, test_track(6).content_id, "second".into()).unwrap();
+    radio::begin(
+        &mut state,
+        test_track(6)
+            .content_id
+            .map(|k| radio::Seed::Liked(vec![k])),
+        "second".into(),
+    )
+    .unwrap();
     let second = state.radio.status.id;
     assert!(!radio::prepare(
         &mut state,
@@ -1415,6 +1436,32 @@ fn add_to_playlist_from_non_track_view_uses_current_track() {
         }
         other => panic!("expected add-to-playlist popup with current track, got {other:?}"),
     }
+}
+
+#[test]
+fn separate_marks_and_ranges_feed_the_same_unlimited_track_selection() {
+    use crate::app::state::Popup;
+    let mut state = AppState {
+        active_tab: Tab::Queue,
+        ..AppState::default()
+    };
+    state.player.queue = (1..=9).map(test_track).collect();
+    update(&mut state, Action::ToggleTrackMark);
+    update(&mut state, Action::MoveDown);
+    update(&mut state, Action::MoveDown);
+    update(&mut state, Action::ToggleTrackMark);
+    update(&mut state, Action::MoveDown);
+    update(&mut state, Action::ToggleTrackSelection);
+    update(&mut state, Action::SelectLast);
+    update(&mut state, Action::ToggleTrackMark); // Finish the range, unmark the last row.
+    update(&mut state, Action::OpenTrackInfo);
+    let Some(Popup::TrackInfo { tracks, .. }) = &state.popup else {
+        panic!("track info")
+    };
+    assert_eq!(
+        tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+        [1, 3, 4, 5, 6, 7, 8]
+    );
 }
 
 #[test]

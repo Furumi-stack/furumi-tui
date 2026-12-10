@@ -97,8 +97,7 @@ fn set_view_cursor_zero(state: &mut AppState) {
 /// spawned task only queries if it is still the latest after the debounce,
 /// and the receiver drops responses that arrive out of date.
 pub(super) fn schedule_search(state: &mut AppState, runtime: &Runtime) {
-    state.search.similarity_source = None;
-    state.search.similarity_source_track = None;
+    state.search.similarity_sources.clear();
     state.search.similarity_tracks.clear();
     state.search.similarity_stats = None;
     state.search.similarity_error = None;
@@ -195,17 +194,23 @@ fn schedule_podcast_search(state: &mut AppState, runtime: &Runtime, seq: u64) {
 pub(super) fn schedule_similarity_search(
     state: &mut AppState,
     runtime: &Runtime,
-    track: &crate::library::models::TrackItem,
+    tracks: Vec<crate::library::models::TrackItem>,
 ) {
+    let Some(track) = tracks.first() else {
+        return;
+    };
     let seq = runtime.search_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let artist = track.artist_line();
-    state.search.query = if artist.is_empty() {
+    state.search.query = if tracks.len() > 1 {
+        format!("{} selected tracks", tracks.len())
+    } else if artist.is_empty() {
         track.title.clone()
     } else {
         format!("{} — {artist}", track.title)
     };
-    state.search.similarity_source = Some(track.id);
-    state.search.similarity_source_track = Some(track.clone());
+    let ids: Vec<_> = tracks.iter().map(|t| t.id).collect();
+    state.search.similarity_sources = tracks;
+    state.track_selection.clear();
     state.search.similarity_tracks.clear();
     state.search.similarity_stats = None;
     state.search.similarity_error = None;
@@ -228,11 +233,8 @@ pub(super) fn schedule_similarity_search(
 
     let similarity = Arc::clone(&runtime.similarity);
     let tx = runtime.event_tx.clone();
-    let track_id = track.id;
     tokio::task::spawn_blocking(move || {
-        let result = similarity
-            .search_track(track_id, 49)
-            .map(|(matches, query)| (matches, query));
+        let result = similarity.search_tracks(&ids, 49);
         let (result, query) = match result {
             Ok((results, query)) => (Ok(results), Some(query)),
             Err(err) => (Err(format!("{err:#}")), None),
@@ -248,7 +250,7 @@ pub(super) fn schedule_similarity_search(
 /// federation rows and bump the shared sequence, causing valid network
 /// responses to be dropped or flicker away.
 pub(super) fn refresh_local_search(state: &mut AppState, runtime: &Runtime) {
-    if state.search.similarity_source.is_some() {
+    if !state.search.similarity_sources.is_empty() {
         return;
     }
     let query = state.search.query.clone();

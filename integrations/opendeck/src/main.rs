@@ -6,6 +6,7 @@ mod host;
 mod icons;
 mod liked_radio;
 mod model;
+mod picker;
 mod preview;
 mod profile_upgrade;
 mod render;
@@ -78,6 +79,8 @@ impl Surface {
         self.sequence += 1;
         let kind = if matches!(command, Command::Artwork { .. }) {
             "art"
+        } else if matches!(command, Command::RadioChoices { .. }) {
+            "choices"
         } else if matches!(
             command,
             Command::PickLikedRadioSeed { .. } | Command::StartLikedRadio { .. }
@@ -100,6 +103,7 @@ impl Surface {
         self.keys_dirty = true;
         for deck in self.decks.values_mut() {
             deck.presses.clear();
+            deck.holds.clear();
             deck.heart = None;
             deck.liked_radio = None;
             deck.pending = None;
@@ -216,6 +220,7 @@ impl Surface {
                             deck.liked_radio = None;
                         }
                         deck.presses.remove(&event.context);
+                        deck.holds.remove(&event.context);
                         if instance.slot == Some(0)
                             && deck
                                 .heart
@@ -245,14 +250,53 @@ impl Surface {
                 let deck = self.decks.get_mut(&instance.device)?;
                 if !deck.presses.contains_key(&event.context) {
                     let binding = deck.binding(slot, self.snapshot.as_ref());
+                    deck.capture_hold(
+                        &event.context,
+                        &binding,
+                        self.snapshot.as_ref(),
+                        Instant::now(),
+                    );
                     deck.presses.insert(event.context, binding);
                 }
                 None
             }
             "keyUp" => {
                 let instance = self.instances.get(&event.context)?.clone();
+                let now = Instant::now();
+                if let Some(message) = self.fire_hold(&instance.device, &event.context, now) {
+                    self.decks
+                        .get_mut(&instance.device)?
+                        .presses
+                        .remove(&event.context);
+                    return Some(message);
+                }
                 let deck = self.decks.get_mut(&instance.device)?;
+                let hold = deck.holds.remove(&event.context);
                 let binding = deck.presses.remove(&event.context)?;
+                if hold.is_some_and(|h| {
+                    matches!(h.target, picker::Target::Take { .. })
+                        && now.saturating_duration_since(h.since) >= Duration::from_millis(400)
+                }) {
+                    return None; // A cancelled takeover stays on the player.
+                }
+                if matches!(binding, model::Binding::OpenPicker | model::Binding::Reroll) {
+                    if deck.binding(instance.slot?, self.snapshot.as_ref()) != binding {
+                        return None;
+                    }
+                    return self.draw_choices(
+                        &instance.device,
+                        binding == model::Binding::OpenPicker,
+                        now,
+                    );
+                }
+                if matches!(binding, model::Binding::Seed(_)) {
+                    return None;
+                }
+                if matches!(deck.screen, model::Screen::Picker(_))
+                    && deck.binding(instance.slot?, self.snapshot.as_ref()) != binding
+                {
+                    return None;
+                }
                 if binding == model::Binding::Command(Command::StartRadio)
                     && self.decks.values().any(|d| {
                         d.liked_radio
@@ -282,13 +326,20 @@ impl Surface {
                     return None;
                 }
                 let deck = self.decks.get_mut(&instance.device)?;
+                if matches!(
+                    binding,
+                    model::Binding::Back | model::Binding::Devices | model::Binding::Functions
+                ) {
+                    deck.presses.clear();
+                    deck.holds.clear();
+                }
                 let command = deck.release(binding, self.snapshot.as_ref())?;
                 let transfer = if let Command::Transfer { device_id } = &command {
                     Some(device_id.clone())
                 } else {
                     None
                 };
-                let radio = command == Command::StartRadio;
+                let radio = matches!(command, Command::StartRadio | Command::StartRadioMix { .. });
                 if matches!(command, Command::Seek { .. }) {
                     self.spectrum.clear();
                 }
@@ -561,6 +612,20 @@ impl Surface {
             client::Update::Message(message) => *message,
         };
         match message {
+            ServerMessage::RadioChoices { id, choices } => {
+                for deck in self.decks.values_mut() {
+                    if let model::Screen::Picker(p) = &mut deck.screen
+                        && p.loading
+                            .as_ref()
+                            .is_some_and(|(request, _)| request == &id)
+                    {
+                        p.populate(choices);
+                        deck.notice = None;
+                        self.keys_dirty = true;
+                        break;
+                    }
+                }
+            }
             ServerMessage::LikedRadioSeed { id, seed } => {
                 for deck in self.decks.values_mut() {
                     if let Some(a) = deck.liked_radio.as_mut()
@@ -615,6 +680,17 @@ impl Surface {
                 }) {
                     self.spectrum.clear();
                 }
+                if self.snapshot.as_ref().is_some_and(|s| {
+                    s.active_device_id != snapshot.active_device_id || s.role != snapshot.role
+                }) {
+                    for deck in self.decks.values_mut() {
+                        deck.presses.clear();
+                        deck.holds.clear();
+                        if matches!(deck.screen, model::Screen::Picker(_)) {
+                            deck.screen = model::Screen::Functions;
+                        }
+                    }
+                }
                 self.artwork.observe(Some(&snapshot));
                 let remote_error = self.remote.observe(&snapshot, Instant::now());
                 for deck in self.decks.values_mut() {
@@ -632,6 +708,9 @@ impl Surface {
                 accepted,
                 error,
             } => {
+                if self.finish_draw(&id, error.as_deref()) {
+                    return None;
+                }
                 let mut liked_match = false;
                 for deck in self.decks.values_mut() {
                     if let Some(a) = deck.liked_radio.as_mut()
@@ -787,13 +866,15 @@ impl Surface {
                 Some(slot) => {
                     let animated = match &deck.screen {
                         model::Screen::Player => {
-                            (slot == 0 && deck.artwork_loading.is_some())
+                            (slot == 0
+                                && (deck.artwork_loading.is_some() || !deck.holds.is_empty()))
                                 || (slot == 2 && deck.remote.waiting(self.snapshot.as_ref()))
                         }
                         model::Screen::Functions => {
                             (slot == 2 && deck.radio.is_some())
                                 || (slot == 0 && deck.heart.is_some())
                         }
+                        model::Screen::Picker(_) => slot == 5 && deck.radio.is_some(),
                         model::Screen::Devices { .. } => slot < 6,
                     };
                     if !self.keys_dirty && !animated {
@@ -843,6 +924,7 @@ fn key_state_changed(a: &Snapshot, b: &Snapshot) -> bool {
         || a.remote_command != b.remote_command
         || a.track != b.track
         || a.devices != b.devices
+        || a.radio_picker_supported != b.radio_picker_supported
         || a.liked_radio_supported != b.liked_radio_supported
 }
 
@@ -980,6 +1062,7 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                 .chain(spectrum)
                 .chain(hearts)
                 .chain(liked_radio)
+                .chain(surface.hold_tick(Instant::now()))
             {
                 if let Err(error) = command_tx.try_send(command) {
                     match error.into_inner() {
@@ -988,6 +1071,9 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                             continue;
                         }
                         ClientMessage::Command { id, .. } => {
+                            if surface.finish_draw(&id, Some("Command not sent")) {
+                                continue;
+                            }
                             if id.contains("-likedradio-") {
                                 for deck in surface.decks.values_mut() {
                                     if let Some(a) = deck.liked_radio.as_mut()
@@ -1068,6 +1154,7 @@ mod tests {
 
     fn liked_surface() -> Surface {
         let mut surface = spectrum_surface();
+        surface.snapshot.as_mut().unwrap().radio_picker_supported = false; // Legacy single-seed player.
         surface.host_event(event("willAppear", 0));
         surface.host_event(event("willAppear", 3));
         surface.host_event(event("keyDown", 0));
@@ -1099,6 +1186,144 @@ mod tests {
         surface.images().unwrap();
         surface.infobar_emitted("infobar", Instant::now());
     }
+    fn picker_surface() -> Surface {
+        let mut surface = Surface::new();
+        surface.update(snapshot_update(preview::fixture()));
+        for i in 0..8 {
+            surface.host_event(event("willAppear", i));
+        }
+        tap(&mut surface, 0);
+        surface
+    }
+
+    fn tap(surface: &mut Surface, slot: usize) -> Option<ClientMessage> {
+        surface.host_event(event("keyDown", slot));
+        surface.host_event(event("keyUp", slot))
+    }
+
+    fn fill_picker(surface: &mut Surface, id: String, keys: &[&str]) {
+        let choices = keys
+            .iter()
+            .map(|k| furumi_control_protocol::RadioChoice {
+                seed: furumi_control_protocol::LikedRadioSeed {
+                    key: k.to_string(),
+                    title: format!("Track {k}"),
+                    artist: "Artist".into(),
+                },
+                cover_rgb_base64: None,
+            })
+            .collect();
+        surface.update(client::Update::Message(Box::new(
+            ServerMessage::RadioChoices { id, choices },
+        )));
+    }
+
+    #[test]
+    fn picker_pins_by_identity_rerolls_only_free_slots_and_requires_explicit_start() {
+        for count in 1..=4 {
+            let mut s = picker_surface();
+            let Some(ClientMessage::Command {
+                id,
+                command: Command::RadioChoices { pinned, previous },
+            }) = tap(&mut s, 3)
+            else {
+                panic!("open picker")
+            };
+            assert!(pinned.is_empty() && previous.is_empty());
+            fill_picker(&mut s, id, &["a", "b", "c", "d"]);
+            assert!(tap(&mut s, 5).is_none());
+            assert!(tap(&mut s, 3).is_none());
+            assert!(
+                s.decks["deck-1"]
+                    .notice
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("Track d")
+            );
+            let mut expected = Vec::new();
+            for key in ["d", "c", "b", "a"].iter().take(count) {
+                s.host_event(event("keyDown", 3));
+                let at = s.decks["deck-1"].holds["test-3"].since;
+                assert!(s.hold_tick(at + Duration::from_millis(999)).is_empty());
+                assert!(s.hold_tick(at + Duration::from_secs(1)).is_empty());
+                assert!(s.host_event(event("keyUp", 3)).is_none());
+                expected.push(key.to_string());
+                let model::Screen::Picker(p) = &s.decks["deck-1"].screen else {
+                    panic!()
+                };
+                assert_eq!(&p.keys()[..p.pinned], expected);
+            }
+            if count < 4 {
+                let Some(ClientMessage::Command {
+                    id,
+                    command: Command::RadioChoices { pinned, previous },
+                }) = tap(&mut s, 4)
+                else {
+                    panic!("reroll")
+                };
+                assert_eq!(pinned, expected);
+                assert_eq!(previous.len(), 4 - count);
+                fill_picker(&mut s, "stale".into(), &["wrong"]);
+                fill_picker(&mut s, id, &["e", "f", "g"][..4 - count]);
+            } else {
+                assert!(tap(&mut s, 4).is_none());
+            }
+            let Some(ClientMessage::Command {
+                id,
+                command: Command::StartRadioMix { seed_keys },
+            }) = tap(&mut s, 5)
+            else {
+                panic!("explicit start")
+            };
+            assert_eq!(seed_keys, expected);
+            assert!(tap(&mut s, 5).is_none());
+            let mut snapshot = s.snapshot.clone().unwrap();
+            snapshot.radio.request_id = Some(id);
+            snapshot.radio.state = furumi_control_protocol::RadioState::Playing;
+            s.update(snapshot_update(snapshot));
+            assert!(matches!(s.decks["deck-1"].screen, model::Screen::Player));
+        }
+    }
+
+    #[test]
+    fn takeover_consumes_only_a_complete_live_control_hold() {
+        let mut s = Surface::new();
+        let mut snapshot = preview::fixture();
+        snapshot.role = furumi_control_protocol::Role::Control;
+        snapshot.active_device_id = Some("laptop".into());
+        for d in &mut snapshot.devices {
+            d.active = d.id == "laptop";
+        }
+        s.update(snapshot_update(snapshot.clone()));
+        s.host_event(event("willAppear", 0));
+        s.host_event(event("keyDown", 0));
+        let at = s.decks["deck-1"].holds["test-0"].since;
+        assert!(s.hold_tick(at + Duration::from_millis(1999)).is_empty());
+        s.host_event(event("willDisappear", 0));
+        assert!(s.hold_tick(at + Duration::from_secs(2)).is_empty());
+        s.host_event(event("willAppear", 0));
+        s.host_event(event("keyDown", 0));
+        let since = s.decks["deck-1"].holds["test-0"].since;
+        let cover = |surface: &Surface, at| {
+            render::key(
+                0,
+                &surface.decks["deck-1"],
+                surface.snapshot.as_ref(),
+                None,
+                at,
+            )
+        };
+        assert_ne!(cover(&s, since), cover(&s, since + Duration::from_secs(1)));
+        let commands = s.hold_tick(since + Duration::from_secs(2));
+        assert!(
+            matches!(commands.as_slice(), [ClientMessage::Command{command:Command::Transfer{device_id},..}] if device_id == "self")
+        );
+        assert!(s.hold_tick(since + Duration::from_secs(3)).is_empty());
+        assert!(s.host_event(event("keyUp", 0)).is_none());
+        assert!(matches!(s.decks["deck-1"].screen, model::Screen::Player));
+    }
+
     #[test]
     fn captured_reroll_press_before_deadline_suppresses_start_until_paired_release() {
         let mut surface = liked_surface();
@@ -1347,12 +1572,13 @@ mod tests {
             assert!(surface.decks["deck-1"].liked_radio.is_none());
         }
         let mut s = preview::fixture();
+        s.radio_picker_supported = false;
         s.liked_radio_supported = false;
         let deck = model::Deck {
             screen: model::Screen::Functions,
             ..Default::default()
         };
-        assert_eq!(deck.binding(3, Some(&s)), model::Binding::Disabled);
+        assert_eq!(deck.binding(3, Some(&s)), model::Binding::OpenPicker);
     }
 
     #[test]
@@ -2028,7 +2254,7 @@ mod tests {
             let mut api=accept_async(api_listener.accept().await.unwrap().0).await.unwrap();
             let auth:ClientMessage=serde_json::from_slice(&api.next().await.unwrap().unwrap().into_data()).unwrap();
             assert!(matches!(auth,ClientMessage::Authenticate{token,..} if token=="test-only-secret"));
-            let mut snapshot=preview::fixture();snapshot.paused=true;
+            let mut snapshot=preview::fixture();snapshot.radio_picker_supported=false;snapshot.paused=true;
             api.send(Message::text(serde_json::to_string(&ServerMessage::Snapshot{snapshot:Box::new(snapshot.clone())}).unwrap())).await.unwrap();
             let key_context="fake-profile.cell.2";
             host.send(Message::text(json!({"event":"willAppear","action":host::CELL,"context":key_context,"device":"sd-FAKE","payload":{"controller":"Keypad","coordinates":{"row":0,"column":2}}}).to_string())).await.unwrap();

@@ -47,6 +47,7 @@ pub struct Published {
     pub snapshot: Snapshot,
     /// Local-only, never serialized. Artwork requests must match the current ID.
     pub(crate) artwork: art::Source,
+    pub(crate) radio_profile: Result<String, &'static str>,
 }
 
 struct Queued {
@@ -92,7 +93,7 @@ impl Service {
         let (state, receiver) = watch::channel(initial);
         let (commands, queue) = mpsc::channel(32);
         let secret = token.clone();
-        let covers = art::Covers::new(library, federation);
+        let covers = art::Covers::new(library.clone(), federation);
         let spectrum = Spectrum::default();
         let frames = spectrum.frames.clone();
         let task = tokio::spawn(async move {
@@ -106,10 +107,11 @@ impl Service {
                         let Ok(permit) = clients.clone().try_acquire_owned() else { continue };
                         let (state, token, commands, covers) = (receiver.clone(), secret.clone(), commands.clone(), covers.clone());
                         let frames = frames.clone();
+                        let library = library.clone();
                         tasks.spawn(async move {
                             let _permit = permit;
                             // Connection errors are deliberately not logged with private metadata.
-                            let _ = session(socket, &token, state, commands, covers, frames).await;
+                            let _ = session(socket, &token, state, commands, covers, frames, library).await;
                         });
                     }
                     _ = tasks.join_next(), if !tasks.is_empty() => {}
@@ -271,6 +273,7 @@ async fn session(
     commands: mpsc::Sender<Queued>,
     covers: Arc<art::Covers>,
     frames: watch::Sender<spectrum::Frame>,
+    library: Arc<crate::library::Library>,
 ) -> Result<()> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(16 * 1024))
@@ -286,6 +289,7 @@ async fn session(
     let authenticated = matches!(auth, Message::Text(ref data) if matches!(serde_json::from_str::<ClientMessage>(data), Ok(ClientMessage::Authenticate {token: supplied, api_version}) if api_version == API_VERSION && supplied == token));
     ensure!(authenticated, "authentication failed");
     let mut jobs = JoinSet::new();
+    let mut choices = JoinSet::new();
     let mut pending_cover: Option<(String, String)> = None;
     let mut spectrum_subscription = None;
     let initial = state.borrow_and_update().snapshot.clone();
@@ -300,6 +304,9 @@ async fn session(
         tokio::select! {
             Some(frame) = spectrum::next_frame(&mut spectrum_subscription) => {
                 send(&mut socket, frame).await?;
+            }
+            Some(done) = choices.join_next(), if !choices.is_empty() => {
+                send(&mut socket, done?).await?;
             }
             Some(done) = jobs.join_next(), if !jobs.is_empty() => {
                 if let Ok((id, artwork_id, png_base64)) = done
@@ -344,7 +351,25 @@ async fn session(
                     ClientMessage::Authenticate { .. } => bail!("already authenticated"),
                 };
                 ensure!(!id.is_empty() && id.len() <= 128, "invalid request ID");
-                let result = if let Command::Artwork { artwork_id, federation } = command {
+                let result = if let Command::RadioChoices { pinned, previous } = command {
+                    // Decoding four covers must leave the session free to send heartbeats
+                    // and handle transport controls. Allow one draw per connection.
+                    if !choices.is_empty() {
+                        Some(failure(id, "Still loading liked tracks"))
+                    } else {
+                        match state.borrow().radio_profile.clone() {
+                            Ok(profile) => {
+                                let library = library.clone();
+                                choices.spawn_blocking(move || match crate::app::radio::pick_grid(&library, &profile, &pinned, &previous) {
+                                    Ok(choices) => ServerMessage::RadioChoices { id, choices },
+                                    Err(error) => failure(id, &error.to_string()),
+                                });
+                                None
+                            }
+                            Err(reason) => Some(failure(id, reason)),
+                        }
+                    }
+                } else if let Command::Artwork { artwork_id, federation } = command {
                     let source = {
                         let current = state.borrow();
                         current.snapshot.track.as_ref().is_some_and(|t| t.artwork_id.as_ref() == Some(&artwork_id)).then(|| current.artwork.clone())
@@ -396,6 +421,18 @@ async fn send(
 }
 
 fn artwork(path: &std::path::Path) -> Result<String> {
+    let image = resized_cover(path, 384)?;
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(png.into_inner()))
+}
+
+pub(crate) fn radio_cover(path: &std::path::Path) -> Result<String> {
+    let image = resized_cover(path, furumi_control_protocol::RADIO_COVER_SIZE)?.into_rgb8();
+    Ok(base64::engine::general_purpose::STANDARD.encode(image.into_raw()))
+}
+
+fn resized_cover(path: &std::path::Path, size: u32) -> Result<image::DynamicImage> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(10 * 1024 * 1024 + 1)
@@ -407,12 +444,9 @@ fn artwork(path: &std::path::Path) -> Result<String> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
+    Ok(reader
         .decode()?
-        .resize_to_fill(384, 384, image::imageops::FilterType::Triangle);
-    let mut png = Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(png.into_inner()))
+        .resize_to_fill(size, size, image::imageops::FilterType::Triangle))
 }
 
 pub async fn cli(args: &[String]) -> Result<()> {

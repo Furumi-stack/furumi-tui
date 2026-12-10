@@ -178,7 +178,10 @@ pub async fn search(
             break;
         }
     }
-    let query_signature = wire::embedding_signature(&query.vector)?;
+    let mut embedding_signatures = Vec::new();
+    if query.single_seed {
+        embedding_signatures.push(wire::embedding_signature(&query.vector)?);
+    }
     let request = Arc::new(SimilarityRequest::new(
         query.profile_id,
         query.vector,
@@ -223,16 +226,15 @@ pub async fn search(
     }
     hits.sort_by(|left, right| right.1.total_cmp(&left.1));
     let mut dedup = HashSet::new();
-    let mut embedding_signatures = vec![query_signature];
     let mut tracks = Vec::new();
     for (track, score, embedding_signature) in hits {
         if score < minimum_score {
             break;
         }
-        if query
-            .source_content_id
-            .as_deref()
-            .is_some_and(|source| track.content_id.as_deref() == Some(source))
+        if track
+            .content_id
+            .as_ref()
+            .is_some_and(|id| query.source_content_ids.contains(id))
         {
             continue;
         }

@@ -1208,26 +1208,43 @@ fn handle_track_info(
                 scroll,
             });
         }
-        KeyCode::Char('s') => {
-            let Some(track) = tracks.get(cursor.min(len.saturating_sub(1))) else {
-                return;
-            };
-            if !state.similarity.settings.enabled {
-                state.status_message = Some("enable Similarity search in Settings first".into());
-                state.popup = Some(Popup::TrackInfo {
-                    tracks,
-                    cursor,
-                    scroll,
-                });
-            } else if track.is_podcast() || track.id < 0 || track.file_path.is_empty() {
-                state.status_message = Some("similarity search starts from a local track".into());
-                state.popup = Some(Popup::TrackInfo {
-                    tracks,
-                    cursor,
-                    scroll,
-                });
+        KeyCode::Char('s' | 'r') => {
+            let error = if !state.similarity.settings.enabled {
+                Some("enable Similarity search in Settings first")
+            } else if tracks
+                .iter()
+                .any(|t| t.is_podcast() || t.id < 0 || t.file_path.is_empty())
+            {
+                Some("select locally imported music tracks for similarity")
             } else {
-                super::cmdline::schedule_similarity_search(state, runtime, track);
+                None
+            };
+            if let Some(error) = error {
+                state.status_message = Some(error.into());
+                state.popup = Some(Popup::TrackInfo {
+                    tracks,
+                    cursor,
+                    scroll,
+                });
+            } else if key.code == KeyCode::Char('r') {
+                let id = format!("tui-radio-{}", state.radio.status.id.wrapping_add(1));
+                match super::remote_playback::available(state)
+                    .map_err(str::to_owned)
+                    .and_then(|_| {
+                        super::radio::start(
+                            state,
+                            runtime,
+                            Some(super::radio::Seed::Tracks(tracks)),
+                            id,
+                        )
+                    }) {
+                    Ok(()) => {
+                        state.status_message = Some("Finding similar tracks for radio…".into())
+                    }
+                    Err(error) => state.status_message = Some(error),
+                }
+            } else {
+                super::cmdline::schedule_similarity_search(state, runtime, tracks);
             }
         }
         _ => {

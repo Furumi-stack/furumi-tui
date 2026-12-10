@@ -580,6 +580,26 @@ mod tests {
     }
 
     #[test]
+    fn track_selection_shortcuts_keep_range_and_individual_marks_distinct() {
+        let mut km = keymap_from(DEFAULT_KEYMAP);
+        for context in [
+            KeyContext::Library,
+            KeyContext::Search,
+            KeyContext::Playlists,
+            KeyContext::Queue,
+        ] {
+            assert_eq!(
+                km.resolve(key!(ctrl - v), context),
+                KeyResolution::Action(Action::ToggleTrackMark)
+            );
+            assert_eq!(
+                km.resolve(key!(shift - v), context),
+                KeyResolution::Action(Action::ToggleTrackSelection)
+            );
+        }
+    }
+
+    #[test]
     fn default_current_track_info_key_resolves() {
         let mut km = keymap_from(DEFAULT_KEYMAP);
         let shift_i = KeyCombination::new(KeyCode::Char('I'), KeyModifiers::SHIFT);

@@ -201,6 +201,26 @@ progress, send a fresh pick with `replace_request_id` set to that start ID.
 It can supersede that liked-radio search until its queue is committed.
 Selection errors use the usual rejected command result.
 
+### Radio from several liked tracks
+
+Players advertising `radio_picker_supported` accept a read-only draw request.
+Send the keys already pinned and the previous free choices. The reply contains
+up to four distinct indexed likes across the available slots. Each choice has
+a `seed` with its opaque key, title and artist, plus an optional
+`cover_rgb_base64` containing a 96 × 96 RGB8 release thumbnail. Draws and
+thumbnail preparation run independently of transport commands and snapshots.
+
+```json
+{"type":"command","id":"draw-1","command":{"type":"radio_choices","pinned":[],"previous":[]}}
+{"type":"command","id":"mix-1","command":{"type":"start_radio_mix","seed_keys":["lib:7","lib:21"]}}
+```
+
+Start accepts one to four keys and rechecks every like and local embedding.
+Furumi searches once with the normalized sum of the distinct seeds. The same
+vector goes to eligible peers when federated similarity is enabled. Selected
+tracks are excluded from matches. Follow the matching radio request ID for
+playback confirmation.
+
 ## OpenDeck
 
 The native Rust [OpenDeck integration](../integrations/opendeck/README.md)

@@ -4,7 +4,7 @@
 //! replaceable: it is rebuilt for the active profile and never becomes a
 //! second source of truth.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -120,7 +120,8 @@ pub struct SimilarityStatus {
 pub struct QueryVector {
     pub profile_id: String,
     pub vector: Vec<f32>,
-    pub source_content_id: Option<String>,
+    pub single_seed: bool,
+    pub source_content_ids: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -322,66 +323,56 @@ impl Manager {
         });
     }
 
-    pub fn query_for_track(&self, track_id: i64) -> Result<QueryVector> {
+    pub fn search_tracks(
+        &self,
+        ids: &[i64],
+        limit: usize,
+    ) -> Result<(Vec<SimilarTrack>, QueryVector)> {
+        let sources: HashSet<_> = ids.iter().copied().collect();
+        anyhow::ensure!(!sources.is_empty(), "select at least one music track");
         let profile_id = read(&self.index)
             .profile_id
             .clone()
             .context("no similarity profile is ready yet")?;
-        let vector = self
-            .library
-            .similarity_embedding(track_id, &profile_id)?
-            .context("this track has not been processed yet")?;
-        let source_track = self.library.tracks_by_ids(&[track_id])?.into_iter().next();
-        let source_content_id = source_track.as_ref().and_then(|track| {
-            track
-                .content_id
-                .clone()
-                .or_else(|| crate::library::audio_content_id(&track.file_path))
-        });
-        Ok(QueryVector {
+        // Read one durable embedding at a time, including freshly indexed seeds.
+        let mut unique: Vec<_> = sources.iter().copied().collect();
+        unique.sort_unstable();
+        let vector = seed_centroid(unique.iter().map(|id| {
+            self.library
+                .similarity_embedding(*id, &profile_id)?
+                .with_context(|| format!("selected track {id} has not been indexed yet"))
+        }))?;
+        let mut source_content_ids = HashSet::new();
+        for chunk in unique.chunks(256) {
+            for track in self.library.tracks_by_ids(chunk)? {
+                if let Some(id) = track
+                    .content_id
+                    .or_else(|| crate::library::audio_content_id(&track.file_path))
+                {
+                    source_content_ids.insert(id);
+                }
+            }
+        }
+        let query = QueryVector {
             profile_id,
             vector,
-            source_content_id,
-        })
-    }
-
-    pub fn search_track(
-        &self,
-        track_id: i64,
-        limit: usize,
-    ) -> Result<(Vec<SimilarTrack>, QueryVector)> {
-        let query = self.query_for_track(track_id)?;
-        let matches = self.search_vector(
-            &query.profile_id,
-            &query.vector,
-            Some(track_id),
-            query.source_content_id.as_deref(),
-            limit,
-        )?;
-        Ok((matches, query))
-    }
-
-    pub fn search_vector(
-        &self,
-        profile_id: &str,
-        vector: &[f32],
-        exclude_track_id: Option<i64>,
-        exclude_content_id: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<SimilarTrack>> {
+            source_content_ids,
+            single_seed: sources.len() == 1,
+        };
         let settings = lock(&self.settings);
         let minimum_score = settings.minimum_score;
         let max_tracks_per_artist = settings.max_tracks_per_artist;
         drop(settings);
-        self.search_vector_with_policy(
-            profile_id,
-            vector,
-            exclude_track_id,
-            exclude_content_id,
+        let matches = self.search_vector_with_policy(
+            &query.profile_id,
+            &query.vector,
+            &sources,
+            &query.source_content_ids,
             limit,
             minimum_score,
             max_tracks_per_artist,
-        )
+        )?;
+        Ok((matches, query))
     }
 
     /// Returns a wider, policy-neutral candidate set to a remote requester.
@@ -396,8 +387,8 @@ impl Manager {
         self.search_vector_with_policy(
             profile_id,
             vector,
-            None,
-            None,
+            &HashSet::new(),
+            &HashSet::new(),
             limit,
             -1.0,
             PEER_CANDIDATE_MAX_PER_ARTIST,
@@ -409,8 +400,8 @@ impl Manager {
         &self,
         profile_id: &str,
         vector: &[f32],
-        exclude_track_id: Option<i64>,
-        exclude_content_id: Option<&str>,
+        exclude_ids: &HashSet<i64>,
+        exclude_content: &HashSet<String>,
         limit: usize,
         minimum_score: f32,
         max_tracks_per_artist: usize,
@@ -432,7 +423,7 @@ impl Manager {
             .entries
             .iter()
             .filter(|entry| {
-                Some(entry.track_id) != exclude_track_id && entry.vector.len() == vector.len()
+                !exclude_ids.contains(&entry.track_id) && entry.vector.len() == vector.len()
             })
             .map(|entry| {
                 (
@@ -449,7 +440,12 @@ impl Manager {
         // Pull a wider candidate set, then cap each primary artist so a large
         // discography cannot fill the whole result page.
         let mut artist_counts: HashMap<String, usize> = HashMap::new();
-        let mut kept_vectors = vec![vector];
+        // A mix centroid is a search direction, not a recording to deduplicate.
+        // For remote queries the requester knows which recordings were seeds.
+        let mut kept_vectors = Vec::new();
+        if exclude_ids.len() == 1 {
+            kept_vectors.push(vector);
+        }
         let mut selected = Vec::new();
         for (track_id, score, artist, candidate_vector) in scores {
             if is_near_duplicate(candidate_vector, &kept_vectors) {
@@ -482,8 +478,10 @@ impl Manager {
                     .map(|track| (track, score, signature))
             })
             .filter(|(track, _, _)| {
-                !exclude_content_id
-                    .is_some_and(|source| track.content_id.as_deref() == Some(source))
+                !track
+                    .content_id
+                    .as_ref()
+                    .is_some_and(|id| exclude_content.contains(id))
             })
             .map(|(track, score, embedding_signature)| SimilarTrack {
                 track,
@@ -1024,6 +1022,25 @@ fn mel_to_hz_slaney(mel: f32) -> f32 {
     }
 }
 
+/// The direction of the sum of unit embeddings gives each seed equal weight.
+fn seed_centroid(mut vectors: impl Iterator<Item = Result<Vec<f32>>>) -> Result<Vec<f32>> {
+    let mut sum = vectors
+        .next()
+        .context("select at least one music track")??;
+    for vector in vectors {
+        let vector = vector?;
+        anyhow::ensure!(
+            vector.len() == sum.len(),
+            "incompatible embedding dimensions"
+        );
+        for (total, value) in sum.iter_mut().zip(vector) {
+            *total += value;
+        }
+    }
+    normalize(&mut sum)?;
+    Ok(sum)
+}
+
 fn normalize(vector: &mut [f32]) -> Result<()> {
     let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
     anyhow::ensure!(
@@ -1111,6 +1128,71 @@ mod tests {
         let mut vector = vec![3.0, 4.0];
         normalize(&mut vector).unwrap();
         assert!((dot(&vector, &vector) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn radio_query_weights_each_seed_equally_and_rejects_partial_or_zero_mixes() {
+        let a = [1.0, 0.0];
+        let b = [0.0, 1.0];
+        let both = seed_centroid([Ok(a.to_vec()), Ok(b.to_vec())].into_iter()).unwrap();
+        assert!((both[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert_eq!(both[0], both[1]);
+        assert_eq!(seed_centroid([Ok(a.to_vec())].into_iter()).unwrap(), a);
+        assert!(
+            seed_centroid([Ok(a.to_vec()), Err(anyhow::anyhow!("missing seed"))].into_iter())
+                .is_err()
+        );
+        assert!(seed_centroid([Ok(a.to_vec()), Ok(vec![-1., 0.])].into_iter()).is_err());
+    }
+
+    #[test]
+    fn mix_finds_the_joint_best_match_and_excludes_all_sources_before_ranking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.sqlite");
+        let library = Arc::new(Library::open(&path).unwrap());
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute("INSERT INTO releases (id,title) VALUES (1,'mix')", [])
+            .unwrap();
+        for id in 1..=7 {
+            db.execute("INSERT INTO tracks (id,title,release_id,file_path,content_id) VALUES (?1,?2,1,?2,?3)",
+                rusqlite::params![id,format!("track-{id}"),format!("b3:{id:064x}")]).unwrap();
+        }
+        let profile = "mix-test";
+        library
+            .ensure_similarity_profile(profile, "model", "1", "hash", "test", 1280)
+            .unwrap();
+        for track in library.pending_similarity_tracks(profile).unwrap() {
+            let mut v = vec![0.0; 1280];
+            match track.id {
+                1..=5 => v[track.id as usize - 1] = 1.0,
+                6 => v[..5].fill(1.0), // Exactly at the centre of all five seeds.
+                _ => {
+                    v[0] = 0.9;
+                    v[5] = 0.1;
+                }
+            }
+            normalize(&mut v).unwrap();
+            library
+                .store_similarity_embedding(&track, profile, &v)
+                .unwrap();
+        }
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let manager = Manager::new(
+            library,
+            tx,
+            SimilaritySettings {
+                enabled: true,
+                active_profile: Some(profile.into()),
+                minimum_score: 0.0,
+                ..Default::default()
+            },
+        );
+        let (hits, query) = manager.search_tracks(&[5, 3, 1, 2, 4, 1], 49).unwrap();
+        assert_eq!(hits[0].track.id, 6);
+        assert!(hits.iter().all(|h| h.track.id > 5));
+        assert_eq!(query.source_content_ids.len(), 5);
+        assert!(!query.single_seed);
+        assert!(manager.search_tracks(&[1, 99], 49).is_err());
     }
 
     #[test]

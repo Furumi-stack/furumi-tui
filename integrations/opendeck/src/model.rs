@@ -15,6 +15,7 @@ pub fn conflicts_with_remote_playback(command: &Command) -> bool {
             | Command::Artwork { .. }
             | Command::SetLiked { .. }
             | Command::PickLikedRadioSeed { .. }
+            | Command::RadioChoices { .. }
     )
 }
 
@@ -189,6 +190,9 @@ fn remote_error(error: Option<&str>) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
+    OpenPicker,
+    Reroll,
+    Seed(String),
     LikedRadio,
     Heart { key: String, liked: bool },
     Command(Command),
@@ -201,6 +205,7 @@ pub enum Binding {
 
 #[derive(Clone, Debug)]
 pub enum Screen {
+    Picker(crate::picker::Picker),
     Player,
     Functions,
     Devices {
@@ -227,6 +232,7 @@ pub struct Deck {
     pub liked_radio: Option<crate::liked_radio::Attempt>,
     pub heart: Option<crate::heart::Heart>,
     pub screen: Screen,
+    pub holds: BTreeMap<String, crate::picker::Hold>,
     pub presses: BTreeMap<String, Binding>,
     pub pending: Option<PendingTransfer>,
     pub radio: Option<PendingRadio>,
@@ -243,6 +249,7 @@ impl Default for Deck {
             heart: None,
             screen: Screen::Player,
             presses: BTreeMap::new(),
+            holds: BTreeMap::new(),
             pending: None,
             radio: None,
             notice: None,
@@ -286,7 +293,40 @@ impl Deck {
                 7 => Binding::Command(Command::Seek { seconds: 30 }),
                 _ => Binding::Disabled,
             },
+            Screen::Picker(p) => match slot {
+                7 => Binding::Back,
+                _ if self.radio.is_some()
+                    || p.loading.is_some()
+                    || !snapshot.is_some_and(|s| s.radio_picker_supported) =>
+                {
+                    Binding::Disabled
+                }
+                0..=3 => p
+                    .cards
+                    .get(slot)
+                    .map_or(Binding::Disabled, |c| Binding::Seed(c.seed.key.clone())),
+                4 if p.pinned < furumi_control_protocol::RADIO_SLOTS => Binding::Reroll,
+                5 if p.pinned > 0 => Binding::Command(Command::StartRadioMix {
+                    seed_keys: p.cards[..p.pinned]
+                        .iter()
+                        .map(|c| c.seed.key.clone())
+                        .collect(),
+                }),
+                _ => Binding::Disabled,
+            },
             Screen::Functions => match slot {
+                3 if snapshot
+                    .is_some_and(|s| s.radio_picker_supported || !s.liked_radio_supported)
+                    && self.radio.is_none()
+                    && self.heart.as_ref().is_none_or(|h| {
+                        !matches!(
+                            h.phase,
+                            crate::heart::Phase::Waiting(..) | crate::heart::Phase::Sending
+                        )
+                    }) =>
+                {
+                    Binding::OpenPicker
+                }
                 0 => snapshot
                     .and_then(|s| s.track.as_ref())
                     .and_then(|t| {
@@ -365,11 +405,12 @@ impl Deck {
                     }
                 }
                 Binding::Back => {
-                    self.screen = if matches!(self.screen, Screen::Devices { .. }) {
-                        Screen::Functions
-                    } else {
-                        Screen::Player
-                    }
+                    self.screen =
+                        if matches!(self.screen, Screen::Devices { .. } | Screen::Picker(_)) {
+                            Screen::Functions
+                        } else {
+                            Screen::Player
+                        }
                 }
                 _ => {}
             }
@@ -393,7 +434,7 @@ impl Deck {
             self.heart = None;
         }
         match binding {
-            Binding::LikedRadio => None,
+            Binding::OpenPicker | Binding::Reroll | Binding::Seed(_) | Binding::LikedRadio => None,
             Binding::Heart { key, liked } => {
                 if !matches!(self.screen, Screen::Functions)
                     || snapshot
@@ -445,7 +486,7 @@ impl Deck {
                 None
             }
             Binding::Back => {
-                self.screen = if matches!(self.screen, Screen::Devices { .. }) {
+                self.screen = if matches!(self.screen, Screen::Devices { .. } | Screen::Picker(_)) {
                     Screen::Functions
                 } else {
                     Screen::Player

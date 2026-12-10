@@ -661,8 +661,10 @@ owned by the existing runtime.
 
 The UI publishes in-memory snapshots through a latest-value channel; socket
 I/O, endpoint discovery writes and image preparation happen outside the
-interactive loop. Artwork references are opaque and restricted to the
-current cover. The control endpoint is an optional local adapter, not a
+interactive loop. Current-cover references are opaque. A liked-radio draw also returns
+bounded thumbnails for eligible seeds chosen by the local library. A control
+client can pin up to four tracks. The TUI shares the same normalized multi-seed
+query and can select any number of tracks. The control endpoint is an optional local adapter, not a
 coordinator or federation service, and losing it does not affect playback.
 
 An authenticated local spectrum subscription shares the same 31 bands

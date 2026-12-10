@@ -930,7 +930,7 @@ fn draw_release(frame: &mut Frame, area: Rect, state: &AppState, id: i64, cursor
 
 fn draw_search(frame: &mut Frame, area: Rect, state: &AppState, cursor: usize) {
     let search = &state.search;
-    let prefix = if search.similarity_source.is_some() {
+    let prefix = if !search.similarity_sources.is_empty() {
         "Search similar to"
     } else {
         "Search"
@@ -940,7 +940,7 @@ fn draw_search(frame: &mut Frame, area: Rect, state: &AppState, cursor: usize) {
         title.push_str("· searching… ");
     }
     let inner = bordered(frame, area, state, title);
-    if search.similarity_source.is_some() {
+    if !search.similarity_sources.is_empty() {
         return draw_similarity_search(frame, inner, state, cursor);
     }
 
@@ -1111,6 +1111,16 @@ fn draw_search(frame: &mut Frame, area: Rect, state: &AppState, cursor: usize) {
     // federated tracks section.
     let fed_scope = crate::app::state::TrackSelectionScope::FedSearch;
     let mut fed_selected: std::collections::HashSet<usize> = Default::default();
+    if let Some(indices) = state.track_selection.indices(
+        &crate::app::state::TrackSelectionScope::LocalSearch,
+        results.tracks.len(),
+    ) {
+        fed_selected.extend(
+            indices
+                .into_iter()
+                .map(|i| results.artists.len() + results.releases.len() + i),
+        );
+    }
     if state.track_selection.is_active_for(&fed_scope) {
         let base = results.len() + state.search.fed_artists.len();
         if let Some(indices) = state
@@ -1227,7 +1237,7 @@ fn draw_similarity_search(frame: &mut Frame, area: Rect, state: &AppState, curso
 
     let mut rows: Vec<(Line, Option<String>, Option<usize>)> = Vec::new();
     rows.push((Line::styled("Tracks", theme::header_for(state)), None, None));
-    if let Some(track) = &search.similarity_source_track {
+    for (i, track) in search.similarity_sources.iter().enumerate() {
         let heart = if state.track_liked(track) {
             Span::styled("♥ ", theme::accent_for(state))
         } else {
@@ -1243,11 +1253,11 @@ fn draw_similarity_search(frame: &mut Frame, area: Rect, state: &AppState, curso
                 ),
             ]),
             Some(super::track_meta_suffix(track, true)),
-            Some(0),
+            Some(i),
         ));
     }
     for (offset, hit) in search.similarity_tracks.iter().enumerate() {
-        let index = offset + 1;
+        let index = offset + search.similarity_sources.len();
         match hit {
             crate::app::state::SimilaritySearchHit::Local { track, .. } => {
                 let heart = if state.track_liked(track) {

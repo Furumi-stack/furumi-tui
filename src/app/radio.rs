@@ -1,5 +1,6 @@
 //! One-shot similarity radio: collect the whole candidate set before replacing
 //! the queue. It is independent of the user's search page and request sequence.
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use crate::library::{LIKES_PLAYLIST_ID, Library, models::TrackItem};
 #[derive(Debug, Default)]
 pub(super) struct Radio {
     pub status: Status,
-    seed: String,
+    seeds: HashSet<String>,
     from_likes: bool,
     original_track: Option<String>,
     owner: Option<String>,
@@ -45,13 +46,13 @@ fn busy(state: &AppState) -> bool {
 }
 
 pub(super) enum Seed {
-    Current(Box<TrackItem>),
-    Liked(String),
+    Tracks(Vec<TrackItem>),
+    Liked(Vec<String>),
 }
 
 pub(super) fn begin(
     state: &mut AppState,
-    liked_key: Option<String>,
+    chosen: Option<Seed>,
     request_id: String,
 ) -> Result<Seed, String> {
     if busy(state) {
@@ -60,19 +61,28 @@ pub(super) fn begin(
     if !state.similarity.settings.enabled {
         return Err("Enable similarity search in Furumi Settings first".into());
     }
-    let (seed_key, seed) = if let Some(key) = liked_key {
-        (key.clone(), Seed::Liked(key))
+    let seed = if let Some(chosen) = chosen {
+        chosen
     } else {
         let track = state
             .player
             .current
             .as_ref()
             .ok_or("Play a music track before starting radio")?;
-        if track.is_podcast() {
-            return Err("Similarity radio is available for music tracks only".into());
-        }
-        (identity(track), Seed::Current(Box::new(track.clone())))
+        Seed::Tracks(vec![track.clone()])
     };
+    let seeds: HashSet<_> = match &seed {
+        Seed::Liked(keys) => keys.iter().cloned().collect(),
+        Seed::Tracks(tracks) => {
+            if tracks.iter().any(TrackItem::is_podcast) {
+                return Err("Similarity radio is available for music tracks only".into());
+            }
+            tracks.iter().map(identity).collect()
+        }
+    };
+    if seeds.is_empty() {
+        return Err("Select at least one track".into());
+    }
     state.radio = Radio {
         status: Status {
             id: state.radio.status.id.wrapping_add(1),
@@ -80,7 +90,7 @@ pub(super) fn begin(
             error: None,
             request_id: Some(request_id),
         },
-        seed: seed_key,
+        seeds,
         from_likes: matches!(seed, Seed::Liked(_)),
         original_track: state.player.current.as_ref().map(identity),
         owner: state.device_playback.active_device_id.clone(),
@@ -109,31 +119,91 @@ fn choose_liked(
     profile: Option<&str>,
     exclude: Option<&str>,
 ) -> anyhow::Result<LikedRadioSeed> {
+    let previous: Vec<_> = exclude.map(str::to_owned).into_iter().collect();
+    let (track, _) = draw_likes(library, profile, &[], &previous, 1)?
+        .pop()
+        .context("No liked tracks in the local similarity index")?;
+    Ok(seed_card(&track))
+}
+
+fn seed_card(track: &TrackItem) -> LikedRadioSeed {
+    LikedRadioSeed {
+        key: identity(track),
+        artist: track.artist_line(),
+        title: track.title.clone(),
+    }
+}
+
+fn draw_likes(
+    library: &Library,
+    profile: Option<&str>,
+    pinned: &[String],
+    previous: &[String],
+    count: usize,
+) -> anyhow::Result<Vec<(TrackItem, i64)>> {
     let mut tracks = library.playlist(LIKES_PLAYLIST_ID)?.tracks;
     anyhow::ensure!(!tracks.is_empty(), "Like a track first");
     let profile = profile.context("No similarity index is ready yet")?;
     tracks.shuffle(&mut rand::rng());
-    // A shuffled traversal gives every eligible choice a chance. Keep the
-    // previous one only as a fallback for libraries with one eligible like.
-    let mut previous = None;
-    for track in tracks {
+    // Stable partition keeps a random ordering within fresh and fallback choices.
+    let (fresh, fallback): (Vec<_>, _) = tracks
+        .into_iter()
+        .partition(|t| !previous.contains(&identity(t)));
+
+    let mut seen: HashSet<_> = pinned.iter().cloned().collect();
+    let mut picked = Vec::new();
+    for track in fresh.into_iter().chain(fallback) {
+        if picked.len() == count {
+            break;
+        }
+        if !seen.insert(identity(&track)) || track.is_podcast() {
+            continue;
+        }
         let Some(id) = local_id(library, &track)? else {
             continue;
         };
-        if library.similarity_embedding(id, profile)?.is_none() {
-            continue;
+        if library.similarity_embedding(id, profile)?.is_some() {
+            picked.push((track, id));
         }
-        let seed = LikedRadioSeed {
-            key: identity(&track),
-            artist: track.artist_line(),
-            title: track.title,
-        };
-        if exclude != Some(seed.key.as_str()) {
-            return Ok(seed);
-        }
-        previous = Some(seed);
     }
-    previous.context("No liked tracks in the local similarity index")
+    anyhow::ensure!(
+        !picked.is_empty() || !pinned.is_empty(),
+        "No liked tracks in the local similarity index"
+    );
+    Ok(picked)
+}
+
+pub(crate) fn pick_grid(
+    library: &Library,
+    profile: &str,
+    pinned: &[String],
+    previous: &[String],
+) -> anyhow::Result<Vec<furumi_control_protocol::RadioChoice>> {
+    anyhow::ensure!(
+        pinned.len() + previous.len() <= furumi_control_protocol::RADIO_SLOTS,
+        "Too many radio slots"
+    );
+    let tracks = draw_likes(
+        library,
+        Some(profile),
+        pinned,
+        previous,
+        furumi_control_protocol::RADIO_SLOTS - pinned.len(),
+    )?;
+    Ok(tracks
+        .into_iter()
+        .map(|(track, id)| {
+            // Use the resolved local release even for a like synced from another device.
+            let cover = track
+                .cover_path
+                .clone()
+                .or_else(|| library.tracks_by_ids(&[id]).ok()?.pop()?.cover_path);
+            furumi_control_protocol::RadioChoice {
+                seed: seed_card(&track),
+                cover_rgb_base64: cover.and_then(|p| crate::control::radio_cover(p.as_ref()).ok()),
+            }
+        })
+        .collect())
 }
 
 // Rerolls may supersede only their own unfinished liked-radio search. Once
@@ -184,23 +254,21 @@ pub(super) fn pick_liked(
     });
 }
 
-fn liked_track_id(library: &Library, key: &str) -> anyhow::Result<i64> {
-    let track = library
-        .playlist(LIKES_PLAYLIST_ID)?
-        .tracks
-        .into_iter()
+fn liked_track_id(library: &Library, likes: &[TrackItem], key: &str) -> anyhow::Result<i64> {
+    let track = likes
+        .iter()
         .find(|track| identity(track) == key)
         .context("This track is no longer liked")?;
-    local_id(library, &track)?.context("This liked track is no longer available locally")
+    local_id(library, track)?.context("This liked track is no longer available locally")
 }
 
 pub(super) fn start(
     state: &mut AppState,
     runtime: &mut Runtime,
-    liked_key: Option<String>,
+    chosen: Option<Seed>,
     request_id: String,
 ) -> Result<(), String> {
-    let seed = begin(state, liked_key, request_id)?;
+    let seed = begin(state, chosen, request_id)?;
     if let Some(previous) = runtime.radio_task.take() {
         previous.abort();
     }
@@ -215,13 +283,22 @@ pub(super) fn start(
     runtime.radio_task = Some(tokio::spawn(async move {
         let work = async move {
             let (local, query) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-                let local_seed = match seed {
-                    Seed::Current(track) => local_id(&library, &track)?.context(
-                        "Import and index this track locally before starting similarity radio",
-                    )?,
-                    Seed::Liked(key) => liked_track_id(&library, &key)?,
+                let ids: Vec<_> = match seed {
+                    Seed::Tracks(tracks) => tracks
+                        .iter()
+                        .map(|track| {
+                            local_id(&library, track)?
+                                .context("Import and index each selected track locally")
+                        })
+                        .collect::<anyhow::Result<_>>()?,
+                    Seed::Liked(keys) => {
+                        let likes = library.playlist(LIKES_PLAYLIST_ID)?.tracks;
+                        keys.iter()
+                            .map(|key| liked_track_id(&library, &likes, key))
+                            .collect::<anyhow::Result<_>>()?
+                    }
                 };
-                similarity.search_track(local_seed, 49)
+                similarity.search_tracks(&ids, 49)
             })
             .await
             .map_err(|error| format!("Radio search worker failed: {error}"))?
@@ -294,6 +371,7 @@ pub(super) fn prepare(
             return false;
         }
     };
+    hits.retain(|hit| !state.radio.seeds.contains(&hit.content_key()));
     super::rank_similarity_search_tracks(
         &mut hits,
         state.similarity.settings.max_tracks_per_artist,
@@ -301,7 +379,7 @@ pub(super) fn prepare(
     let tracks: Vec<_> = hits
         .into_iter()
         .map(|hit| hit.track_item())
-        .filter(|track| !track.is_podcast() && identity(track) != state.radio.seed)
+        .filter(|track| !track.is_podcast() && !state.radio.seeds.contains(&identity(track)))
         .collect();
     if tracks.is_empty() {
         fail(state, "No similar tracks found; existing queue was kept");
@@ -316,6 +394,12 @@ pub(super) fn prepare(
         .map(|snapshot| snapshot.updated_at_ms);
     state.radio.status.state = RadioState::Starting;
     state.radio.deadline = Some(Instant::now() + Duration::from_secs(120));
+    if state
+        .track_selection
+        .is_active_for(&super::state::TrackSelectionScope::Queue)
+    {
+        state.track_selection.clear();
+    }
     state.player.queue = tracks;
     state.player.queue_pos = 0;
     state.player.prefetched_pos = None;
@@ -476,13 +560,67 @@ mod tests {
         let second = choose_liked(&library, Some(profile), Some(&first.key)).unwrap();
         assert_eq!(second.title, remote_like.title);
         assert_eq!(second.artist, "Artist");
-        assert_eq!(liked_track_id(&library, &second.key).unwrap(), 2);
+        assert_eq!(
+            liked_track_id(
+                &library,
+                &library.playlist(LIKES_PLAYLIST_ID).unwrap().tracks,
+                &second.key
+            )
+            .unwrap(),
+            2
+        );
         assert_eq!(
             choose_liked(&library, Some(profile), Some(&second.key)).unwrap(),
             first
         );
+        let art = directory.path().join("cover.png");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([7, 85, 100]))
+            .save(&art)
+            .unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE releases SET cover_path = ?1 WHERE id = 1",
+            [art.to_str().unwrap()],
+        )
+        .unwrap();
+        let grid = pick_grid(&library, profile, &[], &[]).unwrap();
+        assert_eq!(grid.len(), 2);
+        let keys: HashSet<_> = grid.iter().map(|c| c.seed.key.clone()).collect();
+        assert_eq!(keys.len(), 2);
+        for card in grid {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(card.cover_rgb_base64.unwrap())
+                .unwrap();
+            assert_eq!(bytes.len(), 96 * 96 * 3);
+            assert_eq!(&bytes[..3], &[7, 85, 100]);
+        }
+        let reroll = pick_grid(
+            &library,
+            profile,
+            std::slice::from_ref(&first.key),
+            std::slice::from_ref(&second.key),
+        )
+        .unwrap();
+        assert_eq!(reroll.len(), 1);
+        assert_eq!(reroll[0].seed, second);
         library.remove_fed_like_by_content_id(&second.key).unwrap();
-        assert!(liked_track_id(&library, &second.key).is_err());
-        assert_eq!(liked_track_id(&library, &first.key).unwrap(), 1);
+        assert!(
+            liked_track_id(
+                &library,
+                &library.playlist(LIKES_PLAYLIST_ID).unwrap().tracks,
+                &second.key
+            )
+            .is_err()
+        );
+        assert_eq!(
+            liked_track_id(
+                &library,
+                &library.playlist(LIKES_PLAYLIST_ID).unwrap().tracks,
+                &first.key
+            )
+            .unwrap(),
+            1
+        );
     }
 }

@@ -80,6 +80,14 @@ privacy consent it can also ask a bounded set of federation peers for matches.
 Compatible peers are selected through signed, anonymous LSH summaries in a
 decentralized DHT; no central recommendation index or shared calibration file
 is required.
+In a track list, use **Shift+V** and move the cursor to select a range, or
+**Ctrl+V** to mark individual rows. Open **i** for the selected tracks, then
+press **s** to find similar music or **r** to play similarity radio. Every
+distinct indexed track contributes equally. The TUI accepts any number of seeds.
+If your terminal binds Ctrl+V to Paste, assign Paste to another shortcut so
+Furumi receives the keystroke. Text fields continue to accept pasted text.
+In control mode, **Ctrl+T** transfers playback to this computer.
+
 The first selectable model is downloaded on demand and is licensed separately
 by MTG under CC BY-NC-SA 4.0 (a proprietary license is also available from
 MTG); Furumi itself remains WTFPL.
@@ -511,8 +519,10 @@ identities and data; no running player or user library is used.
 The native Rust [OpenDeck plugin](integrations/opendeck/README.md) provides
 playback buttons, direct transfer to an online trusted device, a clean album
 cover key opening Functions, role colors and a scrolling Neo Infobar.
-Start similarity radio from the playing track, or tap the sparkles to preview
-a random liked track for two seconds. Tap again to choose a different wave.
+Tap the sparkles for four random liked release covers. Tap a cover to read the
+track title, hold it for one second to pin it, then start radio with one to
+four pins. Reroll refreshes the free slots. In control mode, hold the main
+cover for two seconds to bring playback here.
 Its shared settings offer a scrolling spectrogram or live frequency
 bars for local audio, album art across four keys and role-colored icons on
 black. It targets OpenDeck 2.14.2 on Windows, macOS and Linux. Download the

@@ -11,7 +11,7 @@ pub(crate) mod lyrics;
 pub(crate) mod podcast_fixtures;
 pub(crate) mod podcast_runtime;
 pub(crate) mod popup;
-mod radio;
+pub(crate) mod radio;
 mod remote_playback;
 pub mod state;
 pub mod update;
@@ -1728,6 +1728,7 @@ fn perform_effect(state: &mut AppState, runtime: &mut Runtime, effect: Effect) {
                 let _ = tx.send(AppEvent::UpdateInstalled(result));
             });
         }
+        Effect::TakePlayback => transfer_active_to_this_device_inner(state, runtime, true),
         Effect::PlayCurrent => {
             play_current(state, runtime);
             push_media_metadata(state, runtime);
@@ -3087,6 +3088,14 @@ fn handle_main_key(
     match keymap.resolve(combo, state.active_tab.key_context()) {
         KeyResolution::Action(action) => {
             state.pending_keys = None;
+            if key.kind == KeyEventKind::Repeat
+                && matches!(
+                    action,
+                    action::Action::ToggleTrackMark | action::Action::ToggleTrackSelection
+                )
+            {
+                return;
+            }
             // trace, not debug: on the Logs tab every keypress would
             // otherwise append a line and pollute what's being read.
             tracing::trace!(?action, "key resolved");

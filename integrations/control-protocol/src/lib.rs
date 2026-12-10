@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub const RADIO_SLOTS: usize = 4;
+pub const RADIO_COVER_SIZE: u32 = 96;
 pub const API_VERSION: u16 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 /// Third-octave levels, from 20 Hz to 20 kHz, quantized to 0..=255.
@@ -27,6 +29,8 @@ pub struct Snapshot {
     pub spectrum_supported: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub liked_radio_supported: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub radio_picker_supported: bool,
     pub revision: u64,
     pub updated_at_ms: u64,
     pub role: Role,
@@ -80,6 +84,13 @@ pub struct LikedRadioSeed {
     pub key: String,
     pub title: String,
     pub artist: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RadioChoice {
+    pub seed: LikedRadioSeed,
+    /// Square RGB8 thumbnail, row-major. Clients never supply filesystem paths.
+    pub cover_rgb_base64: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,6 +180,13 @@ pub enum Command {
     ToggleShuffle,
     CycleRepeat,
     StartRadio,
+    RadioChoices {
+        pinned: Vec<String>,
+        previous: Vec<String>,
+    },
+    StartRadioMix {
+        seed_keys: Vec<String>,
+    },
     PickLikedRadioSeed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exclude: Option<String>,
@@ -214,6 +232,10 @@ pub enum ServerMessage {
         id: String,
         accepted: bool,
         error: Option<String>,
+    },
+    RadioChoices {
+        id: String,
+        choices: Vec<RadioChoice>,
     },
     LikedRadioSeed {
         id: String,

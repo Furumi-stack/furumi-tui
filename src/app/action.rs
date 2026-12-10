@@ -37,6 +37,8 @@ pub enum Action {
     CycleVisualizerMode,
     ToggleLike,
     ToggleTrackSelection,
+    ToggleTrackMark,
+    TakePlayback,
     OpenTrackInfo,
     OpenCurrentTrackInfo,
     QueueAddNext,
@@ -135,6 +137,7 @@ impl Action {
             | Action::OpenCurrentLyrics
             | Action::ToggleVisualizer
             | Action::CycleVisualizerMode
+            | Action::TakePlayback
             | Action::OpenConnectedDevices
             | Action::OpenListenHistory => Category::Playback,
             Action::QueueAddNext
@@ -147,6 +150,7 @@ impl Action {
             | Action::AddToPlaylist
             | Action::NewPlaylist
             | Action::ToggleLike
+            | Action::ToggleTrackMark
             | Action::ToggleTrackSelection
             | Action::OpenTrackInfo
             | Action::OpenCurrentTrackInfo => Category::Queue,
@@ -238,6 +242,8 @@ impl Action {
             Action::ToggleVisualizer => "Toggle fullscreen visualizer".into(),
             Action::CycleVisualizerMode => "Next visualizer display mode".into(),
             Action::ToggleLike => "Like / unlike".into(),
+            Action::TakePlayback => "Take playback on this device".into(),
+            Action::ToggleTrackMark => "Mark or unmark one track".into(),
             Action::ToggleTrackSelection => "Track line selection".into(),
             Action::OpenTrackInfo => "Track info".into(),
             Action::OpenCurrentTrackInfo => "Current track info".into(),

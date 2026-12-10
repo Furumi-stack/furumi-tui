@@ -63,7 +63,7 @@ is unavailable. The Devices key inside Functions shows the role and current
 audio owner.
 
 The top row of Functions contains **Like**, **Devices**, **Radio**, and a
-**sparkles** key for radio from a random liked track.
+**sparkles** key for radio from liked tracks.
 The back caret is at the bottom right. The Like key sits directly under the
 album-cover key, so two taps on that physical key like the playing track.
 A filled heart marks a liked track. To remove the like, tap the heart and let
@@ -73,14 +73,25 @@ After Furumi saves the change, the heart shows the new state for half a second
 and the deck returns to playback. The heart is dimmed for podcast episodes
 and when the connected player does not supply a liked state.
 
-Tap the sparkles to choose a liked track, even when the player is idle.
-The Infobar switches to a single message line with the track title and artist.
-The bar underneath shrinks from right to left for two seconds. Tap again to
-draw another track and reset the countdown, or leave Functions to cancel the
-preview. When the bar runs out, Furumi searches for music similar to the
-displayed track. You can reroll while the search is still collecting matches.
-Playback resumes on the main screen once the new radio is playing. This uses
-liked tracks present in the local similarity index.
+Tap the sparkles to open the picker, including when playback is idle.
+Enable similarity search in Furumi Settings and let the player index your music.
+
+| Liked track | Liked track | Liked track | Liked track |
+| --- | --- | --- | --- |
+| Reroll | Start radio | | Back |
+
+The top row shows up to four distinct, indexed likes, with their release covers.
+Tap a cover to scroll its title and artist on the Infobar. Hold for one second
+to move it into the next slot on the left. A green check marks each pinned
+track. Hold it again to unpin it. Reroll deals fresh tracks into the free
+slots where possible. Start uses all pins equally to search and play a new
+queue. Back returns to Functions. The picker requires Furumi 0.7.0-rc1 or
+later. Players advertising only single-track liked radio use their two-second
+preview. Earlier players show an update message when the picker opens.
+
+In CONTROL mode the main cover has a **Hold to take** shortcut. Keep it
+pressed through the two-second radial sweep to move playback to this computer.
+A quick tap still opens Functions. Releasing during the sweep cancels the transfer.
 
 Radio starts Furumi's similarity
 radio; its key shows an animated spinner while local/federation results are

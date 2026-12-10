@@ -18,6 +18,7 @@ pub const QUIT_CONFIRM_HINT: &str = "press quit again to exit";
 /// owns the Runtime (audio controller, API client). Keeps update() pure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    TakePlayback,
     CheckUpdate,
     InstallUpdate(crate::updater::Update),
     /// (Re)start playback of `queue[queue_pos]` (a podcast episode resumes
@@ -239,6 +240,9 @@ pub fn update(state: &mut AppState, action: Action) -> Option<Effect> {
             state.help_visible = !state.help_visible;
             None
         }
+        Action::TakePlayback => (state.device_playback.role
+            == super::state::DevicePlaybackRole::Control)
+            .then_some(Effect::TakePlayback),
         Action::OpenConnectedDevices => {
             state.popup = Some(super::state::Popup::ConnectedDevices { cursor: 0 });
             None
@@ -518,8 +522,8 @@ pub fn update(state: &mut AppState, action: Action) -> Option<Effect> {
                 })
             }
         }
-        Action::ToggleTrackSelection => {
-            toggle_track_selection(state);
+        Action::ToggleTrackSelection | Action::ToggleTrackMark => {
+            toggle_track_selection(state, action == Action::ToggleTrackMark);
             None
         }
         Action::OpenTrackInfo => {
@@ -1031,7 +1035,7 @@ fn selected_release_card(state: &AppState) -> Option<crate::library::models::Rel
     }
 }
 
-fn toggle_track_selection(state: &mut AppState) {
+fn toggle_track_selection(state: &mut AppState, single: bool) {
     let Some((scope, cursor, len)) = current_track_list_context(state) else {
         state.status_message = Some("track selection is unavailable here".into());
         return;
@@ -1040,7 +1044,13 @@ fn toggle_track_selection(state: &mut AppState) {
         state.status_message = Some("no tracks here".into());
         return;
     }
-    if state.track_selection.is_active_for(&scope) {
+    if single {
+        state.track_selection.toggle_row(scope, cursor);
+        if !state.track_selection.is_active() {
+            state.status_message = Some("selection cleared".into());
+        }
+        visual_selection_status(state);
+    } else if state.track_selection.is_active_for(&scope) && state.track_selection.extending() {
         state.track_selection.clear();
         state.status_message = Some("selection cleared".into());
     } else {
@@ -1054,7 +1064,15 @@ fn visual_selection_status(state: &mut AppState) {
         return;
     };
     if let Some(indices) = state.track_selection.indices(&scope, len) {
-        state.status_message = Some(format!("-- VISUAL LINE -- {} track(s)", indices.len()));
+        let mode = if state.track_selection.extending() {
+            "VISUAL LINE"
+        } else {
+            "MARKED"
+        };
+        state.status_message = Some(format!(
+            "-- {mode} -- {} track(s) · i for similar / radio",
+            indices.len()
+        ));
     }
 }
 
@@ -1111,6 +1129,11 @@ fn set_track_scope_cursor(state: &mut AppState, scope: &TrackSelectionScope, val
         TrackSelectionScope::Queue => {
             state.queue_tab.cursor = value;
         }
+        TrackSelectionScope::LocalSearch => {
+            if let Some(r) = &state.search.results {
+                set_view_cursor(state, r.artists.len() + r.releases.len() + value);
+            }
+        }
         TrackSelectionScope::SimilaritySearch => {
             set_view_cursor(state, value);
         }
@@ -1160,7 +1183,7 @@ fn current_track_list_context(state: &AppState) -> Option<(TrackSelectionScope, 
                 _ => None,
             },
             GlobalView::Search { cursor } => {
-                if state.search.similarity_source.is_some() {
+                if !state.search.similarity_sources.is_empty() {
                     let len = state.search.similarity_len();
                     return (*cursor < len).then_some((
                         TrackSelectionScope::SimilaritySearch,
@@ -1168,7 +1191,12 @@ fn current_track_list_context(state: &AppState) -> Option<(TrackSelectionScope, 
                         len,
                     ));
                 }
-                // Only the federated tracks section is selectable here.
+                if let Some(r) = &state.search.results
+                    && let Some(i) = cursor.checked_sub(r.artists.len() + r.releases.len())
+                    && i < r.tracks.len()
+                {
+                    return Some((TrackSelectionScope::LocalSearch, i, r.tracks.len()));
+                }
                 let base = state.search.results.as_ref().map_or(0, |r| r.len())
                     + state.search.fed_artists.len();
                 let len = state.search.fed_tracks.len();
@@ -1240,6 +1268,12 @@ fn current_track_list(state: &AppState) -> Option<(TrackSelectionScope, usize, V
                 )),
                 _ => None,
             },
+            GlobalView::Search { cursor } => {
+                let r = state.search.results.as_ref()?;
+                let i = cursor.checked_sub(r.artists.len() + r.releases.len())?;
+                (i < r.tracks.len())
+                    .then(|| (TrackSelectionScope::LocalSearch, i, r.tracks.clone()))
+            }
             _ => None,
         },
         Tab::Playlists => {
@@ -1264,7 +1298,7 @@ fn current_track_list(state: &AppState) -> Option<(TrackSelectionScope, usize, V
 
 pub fn selected_tracks(state: &AppState) -> Vec<TrackItem> {
     if state.active_tab == Tab::Global
-        && state.search.similarity_source.is_some()
+        && !state.search.similarity_sources.is_empty()
         && let Some(GlobalView::Search { cursor }) = state.global.stack.last()
     {
         let len = state.search.similarity_len();
@@ -1325,37 +1359,32 @@ fn move_selected_queue(state: &mut AppState, up: bool) -> Option<Effect> {
         return None;
     }
 
-    let old_current = state.player.queue_pos;
-    let new_current = if up {
-        let displaced = state.player.queue.remove(start - 1);
-        state.player.queue.insert(end, displaced);
-        if old_current == start - 1 {
-            end
-        } else if (start..=end).contains(&old_current) {
-            old_current - 1
-        } else {
-            old_current
-        }
-    } else {
-        let displaced = state.player.queue.remove(end + 1);
-        state.player.queue.insert(start, displaced);
-        if old_current == end + 1 {
-            start
-        } else if (start..=end).contains(&old_current) {
-            old_current + 1
-        } else {
-            old_current
+    // Move each marked row one place, preserving order even for disjoint groups.
+    let mut swap = |i: usize| {
+        let other = if up { i - 1 } else { i + 1 };
+        state.player.queue.swap(i, other);
+        for pos in [&mut state.player.queue_pos, &mut state.queue_tab.cursor] {
+            if *pos == i {
+                *pos = other;
+            } else if *pos == other {
+                *pos = i;
+            }
         }
     };
-    let delta: isize = if up { -1 } else { 1 };
-    state.player.queue_pos = new_current;
-    state.queue_tab.cursor = (state.queue_tab.cursor as isize + delta) as usize;
+    if up {
+        for &i in &indices {
+            swap(i);
+        }
+    } else {
+        for &i in indices.iter().rev() {
+            swap(i);
+        }
+    }
     if state
         .track_selection
         .is_active_for(&TrackSelectionScope::Queue)
     {
-        state.track_selection.anchor = (state.track_selection.anchor as isize + delta) as usize;
-        state.track_selection.cursor = (state.track_selection.cursor as isize + delta) as usize;
+        state.track_selection.shift(up);
     }
     // An explicit manual order supersedes both the temporary play-next block
     // and a saved pre-shuffle order.
@@ -1511,7 +1540,7 @@ pub fn selected_track(state: &AppState) -> Option<TrackItem> {
                 _ => None,
             },
             GlobalView::Search { cursor } => {
-                if state.search.similarity_source.is_some() {
+                if !state.search.similarity_sources.is_empty() {
                     return state.search.similarity_track(*cursor);
                 }
                 let results = state.search.results.as_ref()?;
@@ -2126,7 +2155,7 @@ fn move_selection(state: &mut AppState, dx: isize, dy: isize) {
             refresh_track_selection_cursor(state);
         }
         Some(GlobalView::Search { cursor }) => {
-            let total = if state.search.similarity_source.is_some() {
+            let total = if !state.search.similarity_sources.is_empty() {
                 state.search.similarity_len()
             } else {
                 state.search.total_len()
@@ -2250,7 +2279,7 @@ fn current_view_len(state: &AppState) -> usize {
             _ => 0,
         },
         Some(GlobalView::Search { .. }) => {
-            if state.search.similarity_source.is_some() {
+            if !state.search.similarity_sources.is_empty() {
                 state.search.similarity_len()
             } else {
                 state.search.total_len()
@@ -2552,7 +2581,7 @@ fn select_current(state: &mut AppState) -> Option<Effect> {
             _ => Outcome::Nothing,
         },
         Some(GlobalView::Search { cursor }) => {
-            if state.search.similarity_source.is_some() {
+            if !state.search.similarity_sources.is_empty() {
                 let tracks = (0..state.search.similarity_len())
                     .filter_map(|index| state.search.similarity_track(index))
                     .collect::<Vec<_>>();
@@ -2771,7 +2800,7 @@ pub(crate) fn selected_fed_tracks(state: &AppState) -> Vec<crate::federation::Fe
     if state.active_tab != Tab::Global {
         return Vec::new();
     }
-    if state.search.similarity_source.is_some()
+    if !state.search.similarity_sources.is_empty()
         && let Some(GlobalView::Search { cursor }) = state.global.stack.last()
     {
         let scope = TrackSelectionScope::SimilaritySearch;

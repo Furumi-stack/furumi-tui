@@ -74,6 +74,7 @@ pub(crate) fn published(state: &AppState, revision: u64) -> crate::control::Publ
             api_version: API_VERSION,
             spectrum_supported: true,
             liked_radio_supported: true,
+            radio_picker_supported: true,
             revision,
             updated_at_ms: now.max(0) as u64,
             role: match state.device_playback.role {
@@ -101,6 +102,16 @@ pub(crate) fn published(state: &AppState, revision: u64) -> crate::control::Publ
             radio: state.radio.status.clone(),
             track,
             devices,
+        },
+        radio_profile: if state.similarity.settings.enabled {
+            state
+                .similarity
+                .status
+                .active_profile
+                .clone()
+                .ok_or("No similarity index is ready yet")
+        } else {
+            Err("Enable similarity search in Furumi Settings first")
         },
         artwork,
     }
@@ -142,7 +153,7 @@ pub(super) enum Intent {
         replace_request_id: Option<String>,
     },
     StartLikedRadio {
-        seed_key: String,
+        seed_keys: Vec<String>,
     },
     SetLiked {
         track: Box<crate::federation::FedTrack>,
@@ -156,6 +167,7 @@ pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, Strin
         Command::Transfer { .. }
             | Command::Artwork { .. }
             | Command::SetLiked { .. }
+            | Command::RadioChoices { .. }
             | Command::PickLikedRadioSeed { .. }
     ) {
         super::remote_playback::available(state)?;
@@ -181,7 +193,15 @@ pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, Strin
             exclude,
             replace_request_id,
         },
-        Command::StartLikedRadio { seed_key } => Intent::StartLikedRadio { seed_key },
+        Command::StartLikedRadio { seed_key } => Intent::StartLikedRadio {
+            seed_keys: vec![seed_key],
+        },
+        Command::StartRadioMix { seed_keys } => {
+            if !(1..=furumi_control_protocol::RADIO_SLOTS).contains(&seed_keys.len()) {
+                return Err("Select one to four liked tracks".into());
+            }
+            Intent::StartLikedRadio { seed_keys }
+        }
         Command::SetLiked { track_key, liked } => Intent::SetLiked {
             track: Box::new(super::likes::target(state, &track_key)?),
             liked,
@@ -217,8 +237,8 @@ pub(super) fn intent(state: &AppState, command: Command) -> Result<Intent, Strin
             }
             Intent::Transfer(device)
         }
-        Command::Artwork { .. } => {
-            return Err("artwork requests belong to the control service".into());
+        Command::Artwork { .. } | Command::RadioChoices { .. } => {
+            return Err("image requests belong to the control service".into());
         }
     })
 }
@@ -249,9 +269,12 @@ pub(super) fn dispatch(
             super::radio::pick_liked(state, runtime, exclude, replace_request_id, request.reply);
             return;
         }
-        Ok(Intent::StartLikedRadio { seed_key }) => {
-            super::radio::start(state, runtime, Some(seed_key), request.id)
-        }
+        Ok(Intent::StartLikedRadio { seed_keys }) => super::radio::start(
+            state,
+            runtime,
+            Some(super::radio::Seed::Liked(seed_keys)),
+            request.id,
+        ),
         Ok(Intent::Action(action)) => {
             // Same state transitions, remote targeting and podcast checks as media keys.
             let id = state.device_playback.control.status.id;

@@ -244,6 +244,14 @@ key_sequence = "shift-v"
 command = "ToggleTrackSelection"
 
 [[keymaps]]
+key_sequence = "ctrl-v"
+command = "ToggleTrackMark"
+
+[[keymaps]]
+key_sequence = "ctrl-t"
+command = "TakePlayback"
+
+[[keymaps]]
 key_sequence = "i"
 command = "OpenTrackInfo"
 

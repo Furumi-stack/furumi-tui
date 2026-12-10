@@ -225,6 +225,39 @@ pub fn key(
     key_prepared(slot, deck, snapshot, prepared.as_ref(), now)
 }
 
+fn cover_shortcut(
+    mut im: RgbImage,
+    deck: &Deck,
+    snapshot: Option<&Snapshot>,
+    now: Instant,
+) -> RgbImage {
+    if snapshot.and_then(crate::picker::takeover_owner).is_none() {
+        return im;
+    }
+    if let Some(hold) = deck
+        .holds
+        .values()
+        .find(|h| matches!(h.target, crate::picker::Target::Take { .. }))
+    {
+        let fraction = (now.saturating_duration_since(hold.since).as_secs_f32()
+            / crate::picker::TAKE_TIME.as_secs_f32())
+        .min(1.0);
+        // Sweep clockwise from twelve o'clock, keeping the cover visible underneath.
+        for (x, y, pixel) in im.enumerate_pixels_mut() {
+            let angle = (x as f32 - 47.5)
+                .atan2(47.5 - y as f32)
+                .rem_euclid(std::f32::consts::TAU);
+            if angle <= fraction * std::f32::consts::TAU {
+                pixel.0 =
+                    std::array::from_fn(|c| ((u16::from(pixel[c]) + [70, 190, 130][c]) / 2) as u8);
+            }
+        }
+    }
+    rect(&mut im, 0, 76, 96, 20, [31, 35, 34]);
+    label(&mut im, "Hold to take", 14.0, 78, [235, 240, 235]);
+    im
+}
+
 pub fn key_prepared(
     slot: usize,
     deck: &Deck,
@@ -262,13 +295,17 @@ pub fn key_prepared(
             ),
             _ => {}
         }
-        return im;
+        return if slot == 0 {
+            cover_shortcut(im, deck, snapshot, now)
+        } else {
+            im
+        };
     }
     if matches!(deck.screen, Screen::Player) && slot == 0 {
         if snapshot.is_some()
             && let Some(art) = artwork
         {
-            return art.small().clone();
+            return cover_shortcut(art.small().clone(), deck, snapshot, now);
         }
         let mut im = RgbImage::from_pixel(
             KEY_SIZE,
@@ -286,7 +323,7 @@ pub fn key_prepared(
             let step = (now.saturating_duration_since(started).as_millis() / 100 % 8) as usize;
             icons::corner_spinner(&mut im, step, [199, 213, 224]);
         }
-        return im;
+        return cover_shortcut(im, deck, snapshot, now);
     }
     let remote_wait = deck.remote.waiting(snapshot);
     let (bg, fg) = match (&deck.screen, snapshot) {
@@ -356,6 +393,45 @@ pub fn key_prepared(
             }
             _ => {}
         },
+        Screen::Picker(p) => match slot {
+            0..=3 => {
+                if let Some(card) = p.cards.get(slot) {
+                    if let Some(cover) = &card.cover {
+                        im = cover.clone();
+                    } else {
+                        icons::draw(&mut im, Icon::Album, fg);
+                        label(&mut im, &card.seed.title, 14.0, 73, fg);
+                    }
+                    if slot < p.pinned {
+                        icons::draw(&mut im, Icon::Check, [65, 244, 115]);
+                    }
+                }
+            }
+            4 | 5 => {
+                let enabled = deck.binding(slot, snapshot) != crate::model::Binding::Disabled;
+                let color = if enabled { fg } else { [90, 101, 110] };
+                let (icon, caption) = if slot == 4 {
+                    (Icon::Shuffle, "Reroll")
+                } else {
+                    (Icon::Radio, "Start")
+                };
+                if slot == 5
+                    && let Some(radio) = &deck.radio
+                {
+                    icons::spinner(
+                        &mut im,
+                        (now.saturating_duration_since(radio.started).as_millis() / 100 % 8)
+                            as usize,
+                        fg,
+                    );
+                } else {
+                    icons::draw(&mut im, icon, color);
+                }
+                label(&mut im, caption, 16.0, 73, color);
+            }
+            7 => icons::draw(&mut im, Icon::Back, fg),
+            _ => {}
+        },
         Screen::Functions => match slot {
             0 => {
                 let liked = snapshot
@@ -389,7 +465,10 @@ pub fn key_prepared(
             3 => icons::draw(
                 &mut im,
                 Icon::Sparkle,
-                if deck.binding(slot, snapshot) == crate::model::Binding::LikedRadio {
+                if matches!(
+                    deck.binding(slot, snapshot),
+                    crate::model::Binding::LikedRadio | crate::model::Binding::OpenPicker
+                ) {
                     fg
                 } else {
                     [88, 101, 112]
@@ -576,6 +655,26 @@ pub fn bar_with_spectrum(
     since_snapshot: Duration,
     spectrum: Option<&crate::spectrum::History>,
 ) -> RgbImage {
+    if let Screen::Picker(p) = &deck.screen {
+        let (message, age) = if !snapshot.is_some_and(|s| s.radio_picker_supported) {
+            ("Update Furumi to 0.7.0-rc1 or later", since_track)
+        } else if let Some((notice, since)) = &deck.notice {
+            (notice.as_str(), since.elapsed())
+        } else if p.loading.is_some() {
+            ("Loading liked tracks…", Duration::ZERO)
+        } else if deck.radio.is_some() {
+            ("Starting radio…", Duration::ZERO)
+        } else {
+            ("Tap for title · hold to select", since_track)
+        };
+        return message_bar(
+            message,
+            None,
+            snapshot.map_or(Role::Active, |s| s.role),
+            deck.preferences.invert_colors,
+            age.saturating_mul(3),
+        );
+    }
     if matches!(deck.screen, Screen::Functions) {
         let now = Instant::now();
         let age = deck
