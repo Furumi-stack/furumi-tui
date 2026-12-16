@@ -14,7 +14,7 @@ use crate::icons::{self, Icon};
 use crate::model::{DEVICES_PER_PAGE, Deck, Screen};
 use crate::settings::InfobarBackground;
 
-pub const KEY_SIZE: u32 = crate::artwork::KEY_PIXELS;
+pub const KEY_SIZE: u32 = crate::canvas::KEY_PIXELS;
 pub const BAR_WIDTH: u32 = 248;
 pub const BAR_HEIGHT: u32 = 58;
 const PROGRESS_HEIGHT: i32 = 6;
@@ -100,18 +100,6 @@ fn art_control(
     icons::cover_glyph(im, icon, x, y, color, contour);
 }
 
-fn art_tile(artwork: &crate::artwork::PreparedArt, slot: usize) -> RgbImage {
-    let stride = crate::artwork::ART_STRIDE;
-    let (x, y) = match slot {
-        0 => (0, 0),
-        1 => (stride, 0),
-        4 => (0, stride),
-        5 => (stride, stride),
-        _ => (0, 0),
-    };
-    image::imageops::crop_imm(artwork.square(), x, y, KEY_SIZE, KEY_SIZE).to_image()
-}
-
 fn rect(im: &mut RgbImage, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
     for py in y.max(0)..(y + h).min(im.height() as i32) {
         for px in x.max(0)..(x + w).min(im.width() as i32) {
@@ -179,9 +167,13 @@ fn text(
 }
 
 fn label(im: &mut RgbImage, value: &str, size: f32, top: i32, color: [u8; 3]) {
+    fitted_label(im, value, size, top, color, 88.0);
+}
+
+fn fitted_label(im: &mut RgbImage, value: &str, size: f32, top: i32, color: [u8; 3], width: f32) {
     let mut value = value.to_owned();
-    if measure(&value, size) > 88.0 {
-        while !value.is_empty() && measure(&(value.clone() + "…"), size) > 88.0 {
+    if measure(&value, size) > width {
+        while !value.is_empty() && measure(&(value.clone() + "…"), size) > width {
             value.pop();
         }
         value.push('…');
@@ -225,6 +217,52 @@ pub fn key(
     key_prepared(slot, deck, snapshot, prepared.as_ref(), now)
 }
 
+const SELECTED: [u8; 3] = [66, 255, 157];
+const REMOVING: [u8; 3] = [255, 173, 65];
+const INK: [u8; 3] = [9, 20, 26];
+
+/// A six-pixel stroke with dark contrast on both sides. Trace the perimeter
+/// clockwise from the middle of the top edge, including the rounded corners.
+fn hold_frame(im: &mut RgbImage, progress: f32, color: [u8; 3]) {
+    let end = (progress * 380.0).round() as u32;
+    for (x, y, pixel) in im.enumerate_pixels_mut() {
+        let r2 = x.abs_diff(x.clamp(14, 81)).pow(2) + y.abs_diff(y.clamp(14, 81)).pow(2);
+        if !(5 * 5..=13 * 13).contains(&r2) {
+            continue;
+        }
+        let edge = x.min(y).min(95 - x).min(95 - y);
+        let distance = if y == edge {
+            (x + 380 - 48) % 380
+        } else if 95 - x == edge {
+            47 + y
+        } else if 95 - y == edge {
+            142 + 95 - x
+        } else {
+            237 + 95 - y
+        };
+        *pixel = Rgb(if !(7 * 7..=12 * 12).contains(&r2) {
+            INK
+        } else if distance < end {
+            color
+        } else {
+            [90, 110, 125]
+        });
+    }
+}
+
+fn selection_badge(im: &mut RgbImage) {
+    // The atlas check is centred at (80, 13).
+    for y in 0u32..=27 {
+        for x in 66u32..=94 {
+            let r2 = x.abs_diff(80).pow(2) + y.abs_diff(13).pow(2);
+            if r2 <= 14 * 14 {
+                im.put_pixel(x, y, Rgb(if r2 <= 12 * 12 { SELECTED } else { INK }));
+            }
+        }
+    }
+    icons::draw(im, Icon::Check, INK);
+}
+
 fn cover_shortcut(
     mut im: RgbImage,
     deck: &Deck,
@@ -234,27 +272,21 @@ fn cover_shortcut(
     if snapshot.and_then(crate::picker::takeover_owner).is_none() {
         return im;
     }
-    if let Some(hold) = deck
+    let hold = deck
         .holds
         .values()
-        .find(|h| matches!(h.target, crate::picker::Target::Take { .. }))
-    {
-        let fraction = (now.saturating_duration_since(hold.since).as_secs_f32()
-            / crate::picker::TAKE_TIME.as_secs_f32())
-        .min(1.0);
-        // Sweep clockwise from twelve o'clock, keeping the cover visible underneath.
-        for (x, y, pixel) in im.enumerate_pixels_mut() {
-            let angle = (x as f32 - 47.5)
-                .atan2(47.5 - y as f32)
-                .rem_euclid(std::f32::consts::TAU);
-            if angle <= fraction * std::f32::consts::TAU {
-                pixel.0 =
-                    std::array::from_fn(|c| ((u16::from(pixel[c]) + [70, 190, 130][c]) / 2) as u8);
-            }
-        }
+        .find(|h| matches!(h.target, crate::picker::Target::Take { .. }));
+    if hold.is_some() || deck.pending.is_some() {
+        let (progress, title) = hold.map_or((1.0, "Moving…"), |h| (h.progress(now), "Play here"));
+        im.fill(0);
+        icons::draw(&mut im, Icon::Devices, [232, 241, 238]);
+        label(&mut im, title, 15.0, 62, [232, 241, 238]);
+        hold_frame(&mut im, progress, SELECTED);
+    } else {
+        // Keep the hint away from the centre gap and the loading spinner.
+        rect(&mut im, 0, 0, 96, 20, INK);
+        label(&mut im, "Hold to take", 14.0, 2, [255, 225, 148]);
     }
-    rect(&mut im, 0, 76, 96, 20, [31, 35, 34]);
-    label(&mut im, "Hold to take", 14.0, 78, [235, 240, 235]);
     im
 }
 
@@ -269,11 +301,19 @@ pub fn key_prepared(
     let role = themed_palette(snapshot.map_or(Role::Active, |s| s.role), invert);
     if matches!(deck.screen, Screen::Player)
         && deck.preferences.album_art_2x2
-        && matches!(slot, 0 | 1 | 4 | 5)
+        && crate::artwork::mosaic_slot(slot)
         && snapshot.is_some()
         && let Some(art) = artwork
     {
-        let mut im = art_tile(art, slot);
+        let mut im = if deck.preferences.animate_album_art {
+            art.moving_tile(
+                slot,
+                art.position(now, deck.preferences.album_motion),
+                invert,
+            )
+        } else {
+            art.static_tile(slot)
+        };
         match slot {
             1 => art_control(&mut im, Icon::Previous, 1, role.accent, false, invert),
             4 => {
@@ -400,10 +440,20 @@ pub fn key_prepared(
                         im = cover.clone();
                     } else {
                         icons::draw(&mut im, Icon::Album, fg);
-                        label(&mut im, &card.seed.title, 14.0, 73, fg);
+                        fitted_label(&mut im, &card.seed.title, 14.0, 69, fg, 72.0);
                     }
-                    if slot < p.pinned {
-                        icons::draw(&mut im, Icon::Check, [65, 244, 115]);
+                    let pinned = slot < p.pinned;
+                    if let Some(hold) = deck.track_hold(slot) {
+                        hold_frame(
+                            &mut im,
+                            hold.progress(now),
+                            if pinned { REMOVING } else { SELECTED },
+                        );
+                    } else if pinned {
+                        hold_frame(&mut im, 1.0, SELECTED);
+                    }
+                    if pinned {
+                        selection_badge(&mut im);
                     }
                 }
             }
@@ -951,7 +1001,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(prepared.square().dimensions(), (226, 226));
         assert_eq!(crate::artwork::ART_GAP_PX, 34);
-        assert_eq!(crate::artwork::GAP_PX, 41);
+        assert_eq!(crate::canvas::GAP_PX, 41);
         for (slot, x, y) in [(0, 0, 0), (1, 130, 0), (4, 0, 130), (5, 130, 130)] {
             let tile = key_prepared(slot, &deck, Some(&snapshot), Some(&prepared), now);
             assert_eq!(tile.dimensions(), (96, 96));
@@ -983,6 +1033,33 @@ mod tests {
             image::imageops::crop_imm(prepared.square(), 0, 130, 96, 96).to_image(),
             "repeat-one corner glyph remains visible"
         );
+    }
+
+    #[test]
+    fn all_cover_pixels_clear_the_physical_gaps_controls_and_takeover_hint() {
+        use crate::artwork::{COVER_SIZE, PreparedArt};
+        let source = RgbImage::from_fn(COVER_SIZE, COVER_SIZE, |x, y| Rgb([x as u8, y as u8, 255]));
+        let art = PreparedArt::new(source);
+        let mut deck = Deck::default();
+        deck.preferences.album_art_2x2 = true;
+        deck.preferences.animate_album_art = true;
+        let mut snapshot = crate::preview::controlled_fixture();
+        snapshot.repeat = Repeat::One;
+        snapshot.shuffle = true;
+        let mut seen = vec![false; (COVER_SIZE * COVER_SIZE) as usize];
+        for step in 0..=40 {
+            let now = art.since + Duration::from_millis(step * 500);
+            for slot in [0, 1, 4, 5] {
+                let tile = key_prepared(slot, &deck, Some(&snapshot), Some(&art), now);
+                for pixel in tile.pixels() {
+                    let [x, y, marker] = pixel.0;
+                    if marker == 255 && u32::from(x) < COVER_SIZE && u32::from(y) < COVER_SIZE {
+                        seen[(u32::from(x) + COVER_SIZE * u32::from(y)) as usize] = true;
+                    }
+                }
+            }
+        }
+        assert!(seen.into_iter().all(|visible| visible));
     }
 
     #[test]

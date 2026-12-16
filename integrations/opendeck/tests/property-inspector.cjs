@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../assets/property-inspector.js'), 'utf8');
 function inspector(uuid) {
-  const controls = Object.fromEntries(['infobar-background', 'album-art-2x2', 'invert-colors', 'status'].map(id => [id, { disabled: true, checked: false, value: '', textContent: '' }]));
+  const controls = Object.fromEntries(['infobar-background', 'album-art-2x2', 'animate-album-art', 'album-motion', 'invert-colors', 'status'].map(id => [id, { disabled: true, checked: false, value: '', textContent: '' }]));
   const sent = [];
   class Socket {
     static OPEN = 1;
@@ -27,9 +27,13 @@ const b = inspector('sd-TEST.Furumi.Infobar.0.0');
 let canonical = { future: { keep: 42 }, infobar_background: 'none' };
 for (const pi of [a, b]) pi.receive(canonical);
 assert.equal(a.controls['album-art-2x2'].disabled, false);
+assert.equal(a.controls['animate-album-art'].disabled, true);
+assert.equal(a.controls['animate-album-art'].checked, false);
 
 a.controls['album-art-2x2'].checked = true;
 a.controls['album-art-2x2'].onchange();
+assert.equal(a.controls['animate-album-art'].disabled, false);
+assert.equal(a.controls['album-motion'].disabled, true);
 b.controls['invert-colors'].checked = true;
 b.controls['invert-colors'].onchange();
 for (const pi of [a, b]) {
@@ -45,6 +49,37 @@ for (const pi of [a, b]) {
 assert.equal(canonical.album_art_2x2, true);
 assert.equal(canonical.invert_colors, true);
 assert.equal(canonical.future.keep, 42);
+b.controls['animate-album-art'].checked = true;
+b.controls['animate-album-art'].onchange();
+const animation = b.sent.shift().payload.patch;
+assert.deepEqual(animation, { animate_album_art: true });
+canonical = { ...canonical, ...animation };
+for (const pi of [a, b]) {
+  pi.receive({ ...canonical, album_art_2x2: false });
+  assert.equal(pi.controls['animate-album-art'].disabled, true);
+  pi.receive(canonical);
+  assert.equal(pi.controls['animate-album-art'].disabled, false);
+  assert.equal(pi.controls['animate-album-art'].checked, true);
+  assert.equal(pi.controls['album-motion'].disabled, false);
+  assert.equal(pi.controls['album-motion'].value, 'bounce');
+}
+for (const mode of ['zoom', 'bounce']) {
+  a.controls['album-motion'].value = mode;
+  a.controls['album-motion'].onchange();
+  const message = a.sent.shift();
+  assert.deepEqual(message.payload.patch, { album_motion: mode });
+  canonical = { ...canonical, ...message.payload.patch };
+  for (const pi of [a, b]) {
+    pi.receive({ ...canonical, animate_album_art: false });
+    assert.equal(pi.controls['album-motion'].disabled, true);
+    pi.receive(canonical);
+    assert.equal(pi.controls['album-motion'].disabled, false);
+    assert.equal(pi.controls['album-motion'].value, mode);
+  }
+}
+a.controls['album-motion'].value = 'unknown';
+a.controls['album-motion'].onchange();
+assert.equal(a.sent.length, 0);
 for (const mode of ['bars', 'spectrogram', 'none']) {
   a.controls['infobar-background'].value = mode;
   a.controls['infobar-background'].onchange();
@@ -65,6 +100,8 @@ for (const pi of [a, b]) {
   assert.equal(pi.controls.status.textContent, '');
   assert.equal(pi.sent.length, 0, 'inspectors must never rewrite global objects');
   pi.socket.onclose();
+  assert.equal(pi.controls['album-motion'].disabled, true);
+  assert.equal(pi.controls['animate-album-art'].disabled, true);
   assert.equal(pi.controls['invert-colors'].disabled, true);
 }
 console.log('Property Inspector: real script registered both contexts, emitted validated patches, and synchronized two mounted inspectors without losing unknown settings.');

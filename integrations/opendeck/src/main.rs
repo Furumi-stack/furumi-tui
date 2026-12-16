@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod artwork;
+mod canvas;
 mod client;
 mod heart;
 mod host;
@@ -35,6 +36,7 @@ struct Surface {
     snapshot_at: Instant,
     track_at: Instant,
     artwork: artwork::Artwork,
+    last_art_position: Option<artwork::ArtPosition>,
     sent: BTreeMap<String, Vec<u8>>,
     sequence: u64,
     session_id: String,
@@ -56,6 +58,7 @@ impl Surface {
             snapshot_at: Instant::now(),
             track_at: Instant::now(),
             artwork: artwork::Artwork::default(),
+            last_art_position: None,
             sent: BTreeMap::new(),
             sequence: 0,
             session_id: format!(
@@ -124,7 +127,8 @@ impl Surface {
         let visible = online
             && self.instances.values().any(|instance| {
                 (instance.slot == Some(0)
-                    || (self.preferences.album_art_2x2 && matches!(instance.slot, Some(1 | 4 | 5))))
+                    || (self.preferences.album_art_2x2
+                        && instance.slot.is_some_and(artwork::mosaic_slot)))
                     && self
                         .decks
                         .get(&instance.device)
@@ -695,7 +699,9 @@ impl Surface {
                 let remote_error = self.remote.observe(&snapshot, Instant::now());
                 for deck in self.decks.values_mut() {
                     deck.remote = self.remote.clone();
+                    let transferring = deck.pending.is_some();
                     deck.update(&snapshot);
+                    self.keys_dirty |= transferring != deck.pending.is_some();
                     if let Some(error) = &remote_error {
                         deck.notice = Some((error.clone(), Instant::now()));
                     }
@@ -839,17 +845,23 @@ impl Surface {
     }
 
     fn images(&mut self) -> Result<Vec<Value>> {
-        if self.snapshot.is_some() && self.snapshot_at.elapsed() > Duration::from_secs(3) {
+        self.images_at(Instant::now())
+    }
+
+    fn images_at(&mut self, now: Instant) -> Result<Vec<Value>> {
+        if self.snapshot.is_some()
+            && now.saturating_duration_since(self.snapshot_at) > Duration::from_secs(3)
+        {
             self.disconnect();
         }
-        self.artwork.expire(Instant::now());
+        self.artwork.expire(now);
         for deck in self.decks.values_mut() {
             if deck.artwork_loading != self.artwork.loading() {
                 self.keys_dirty = true;
             }
             deck.artwork_loading = self.artwork.loading();
         }
-        if let Some(error) = self.remote.expire(Instant::now()) {
+        if let Some(error) = self.remote.expire(now) {
             self.keys_dirty = true;
             for deck in self.decks.values_mut() {
                 deck.remote = self.remote.clone();
@@ -857,7 +869,13 @@ impl Surface {
             }
         }
         let mut messages = Vec::new();
-        let now = Instant::now();
+        let position = self
+            .artwork
+            .prepared()
+            .filter(|_| self.preferences.album_art_2x2 && self.preferences.animate_album_art)
+            .map(|art| art.position(now, self.preferences.album_motion));
+        let moved = position != self.last_art_position;
+        self.last_art_position = position;
         for instance in self.instances.values() {
             let Some(deck) = self.decks.get_mut(&instance.device) else {
                 continue;
@@ -868,13 +886,16 @@ impl Surface {
                         model::Screen::Player => {
                             (slot == 0
                                 && (deck.artwork_loading.is_some() || !deck.holds.is_empty()))
+                                || (moved && artwork::mosaic_slot(slot))
                                 || (slot == 2 && deck.remote.waiting(self.snapshot.as_ref()))
                         }
                         model::Screen::Functions => {
                             (slot == 2 && deck.radio.is_some())
                                 || (slot == 0 && deck.heart.is_some())
                         }
-                        model::Screen::Picker(_) => slot == 5 && deck.radio.is_some(),
+                        model::Screen::Picker(_) => {
+                            deck.track_hold(slot).is_some() || (slot == 5 && deck.radio.is_some())
+                        }
                         model::Screen::Devices { .. } => slot < 6,
                     };
                     if !self.keys_dirty && !animated {
@@ -891,8 +912,8 @@ impl Surface {
                 None => render::bar_with_spectrum(
                     deck,
                     self.snapshot.as_ref(),
-                    self.track_at.elapsed(),
-                    self.snapshot_at.elapsed(),
+                    now.saturating_duration_since(self.track_at),
+                    now.saturating_duration_since(self.snapshot_at),
                     Some(&self.spectrum),
                 ),
             };
@@ -1114,14 +1135,24 @@ async fn run_host(args: &[String], endpoint_path: Option<PathBuf>) -> Result<()>
                 )
                 .await??;
             }
-            for message in surface.images()? {
-                tokio::time::timeout(
-                    Duration::from_secs(3),
-                    host.send(Message::text(serde_json::to_string(&message)?)),
-                )
+            let images = surface.images()?;
+            if !images.is_empty() {
+                // OpenAction needs a message per key. Flush the group together
+                // and only start preview timers after the write succeeds.
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    for message in &images {
+                        host.feed(Message::text(serde_json::to_string(message)?))
+                            .await?;
+                    }
+                    host.flush().await?;
+                    Ok::<_, anyhow::Error>(())
+                })
                 .await??;
-                if let Some(context) = message["context"].as_str() {
-                    surface.infobar_emitted(context, Instant::now());
+                let emitted = Instant::now();
+                for message in images {
+                    if let Some(context) = message["context"].as_str() {
+                        surface.infobar_emitted(context, emitted);
+                    }
                 }
             }
         }
@@ -1287,19 +1318,52 @@ mod tests {
     }
 
     #[test]
+    fn picker_animates_only_the_held_track_then_marks_its_new_slot() {
+        let mut s = picker_surface();
+        let Some(ClientMessage::Command { id, .. }) = tap(&mut s, 3) else {
+            panic!()
+        };
+        fill_picker(&mut s, id, &["a", "b", "c", "d"]);
+        s.host_event(event("keyDown", 3));
+        let at = s.decks["deck-1"].holds["test-3"].since;
+        s.images_at(at).unwrap();
+        let frames = s.images_at(at + Duration::from_millis(500)).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["context"], "test-3");
+        let key = |s: &Surface, slot, at| {
+            render::key(slot, &s.decks["deck-1"], s.snapshot.as_ref(), None, at)
+        };
+        let half = key(&s, 3, at + Duration::from_millis(500));
+        assert_ne!(half.get_pixel(4, 48), half.get_pixel(91, 48));
+        assert!(s.hold_tick(at + Duration::from_secs(1)).is_empty());
+        s.host_event(event("keyUp", 3));
+        let selected = key(&s, 0, at + Duration::from_secs(1));
+        let free = key(&s, 3, at + Duration::from_secs(1));
+        for (x, y) in [(4, 48), (91, 48), (48, 4), (48, 91)] {
+            assert_eq!(selected.get_pixel(x, y), half.get_pixel(91, 48));
+            assert_ne!(free.get_pixel(x, y), selected.get_pixel(x, y));
+        }
+        s.host_event(event("keyDown", 0));
+        let unpin = s.decks["deck-1"].holds["test-0"].since;
+        assert_ne!(
+            key(&s, 0, unpin + Duration::from_millis(500)).get_pixel(91, 48),
+            selected.get_pixel(91, 48)
+        );
+        s.hold_tick(unpin + Duration::from_secs(1));
+        assert_ne!(
+            key(&s, 0, unpin + Duration::from_secs(1)).get_pixel(91, 48),
+            selected.get_pixel(91, 48)
+        );
+    }
+
+    #[test]
     fn takeover_consumes_only_a_complete_live_control_hold() {
         let mut s = Surface::new();
-        let mut snapshot = preview::fixture();
-        snapshot.role = furumi_control_protocol::Role::Control;
-        snapshot.active_device_id = Some("laptop".into());
-        for d in &mut snapshot.devices {
-            d.active = d.id == "laptop";
-        }
-        s.update(snapshot_update(snapshot.clone()));
+        s.update(snapshot_update(preview::controlled_fixture()));
         s.host_event(event("willAppear", 0));
         s.host_event(event("keyDown", 0));
         let at = s.decks["deck-1"].holds["test-0"].since;
-        assert!(s.hold_tick(at + Duration::from_millis(1999)).is_empty());
+        assert!(s.hold_tick(at + Duration::from_millis(1499)).is_empty());
         s.host_event(event("willDisappear", 0));
         assert!(s.hold_tick(at + Duration::from_secs(2)).is_empty());
         s.host_event(event("willAppear", 0));
@@ -1315,11 +1379,42 @@ mod tests {
             )
         };
         assert_ne!(cover(&s, since), cover(&s, since + Duration::from_secs(1)));
-        let commands = s.hold_tick(since + Duration::from_secs(2));
+        let commands = s.hold_tick(since + Duration::from_millis(1500));
         assert!(
             matches!(commands.as_slice(), [ClientMessage::Command{command:Command::Transfer{device_id},..}] if device_id == "self")
         );
         assert!(s.hold_tick(since + Duration::from_secs(3)).is_empty());
+        assert!(s.host_event(event("keyUp", 0)).is_none());
+        assert!(matches!(s.decks["deck-1"].screen, model::Screen::Player));
+        assert!(s.decks["deck-1"].pending.is_some());
+        s.update(snapshot_update(preview::fixture()));
+        assert!(s.decks["deck-1"].pending.is_none());
+    }
+
+    #[test]
+    fn control_tap_opens_functions_but_cancelled_or_stale_holds_stay_on_player() {
+        let mut s = Surface::new();
+        s.update(snapshot_update(preview::controlled_fixture()));
+        s.host_event(event("willAppear", 0));
+        s.host_event(event("willAppear", 7));
+        assert!(tap(&mut s, 0).is_none());
+        assert!(matches!(s.decks["deck-1"].screen, model::Screen::Functions));
+        tap(&mut s, 7);
+        s.host_event(event("keyDown", 0));
+        s.decks
+            .get_mut("deck-1")
+            .unwrap()
+            .holds
+            .get_mut("test-0")
+            .unwrap()
+            .since -= Duration::from_millis(750);
+        assert!(s.host_event(event("keyUp", 0)).is_none());
+        assert!(matches!(s.decks["deck-1"].screen, model::Screen::Player));
+        s.host_event(event("keyDown", 0));
+        let mut changed = preview::controlled_fixture();
+        changed.devices[0].can_transfer = false;
+        s.update(snapshot_update(changed));
+        assert!(s.hold_tick(Instant::now() + picker::TAKE_TIME).is_empty());
         assert!(s.host_event(event("keyUp", 0)).is_none());
         assert!(matches!(s.decks["deck-1"].screen, model::Screen::Player));
     }
@@ -1928,6 +2023,79 @@ mod tests {
             panic!("visible cover should issue one federation-enabled request")
         };
         (id, artwork_id)
+    }
+
+    #[test]
+    fn mosaic_repaints_four_keys_on_motion_and_sleeps_outside_player() {
+        let mut s = Surface::new();
+        s.preferences.album_art_2x2 = true;
+        s.preferences.animate_album_art = true;
+        s.update(snapshot_update(cover_snapshot("A", "art-A", 1)));
+        for slot in 0..8 {
+            s.host_event(event("willAppear", slot));
+        }
+        let (id, artwork_id) = art_request(&mut s);
+        let art = artwork::PreparedArt::new(RgbImage::from_fn(160, 160, |x, y| {
+            image::Rgb([x as u8, y as u8, 100])
+        }));
+        let at = art.since;
+        s.artwork.complete(&id, &artwork_id, Some(art));
+        assert_eq!(s.images_at(at).unwrap().len(), 8);
+        assert!(
+            s.images_at(at + Duration::from_millis(50))
+                .unwrap()
+                .is_empty()
+        );
+        let frames = s.images_at(at + Duration::from_millis(500)).unwrap();
+        let keys: Vec<_> = frames
+            .iter()
+            .map(|m| m["context"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["test-0", "test-1", "test-4", "test-5"]);
+        let settings = |animate| {
+            serde_json::from_value(json!({
+                "event": "didReceiveGlobalSettings",
+                "payload": {"settings": {"album_art_2x2": true, "animate_album_art": animate}}
+            }))
+            .unwrap()
+        };
+        s.host_event(settings(false));
+        assert_eq!(
+            s.images_at(at + Duration::from_millis(600)).unwrap().len(),
+            4
+        );
+        assert!(
+            s.images_at(at + Duration::from_millis(800))
+                .unwrap()
+                .is_empty()
+        );
+        s.host_event(settings(true));
+        assert_eq!(
+            s.images_at(at + Duration::from_millis(900)).unwrap().len(),
+            4
+        );
+        assert!(s.artwork_request(at + Duration::from_secs(1)).is_none());
+        s.host_event(serde_json::from_value(json!({
+            "event": "didReceiveGlobalSettings",
+            "payload": {"settings": {"album_art_2x2": true, "animate_album_art": true, "album_motion": "zoom"}}
+        })).unwrap());
+        assert_eq!(s.images_at(at + Duration::from_secs(1)).unwrap().len(), 4);
+        assert!(
+            s.images_at(at + Duration::from_millis(1050))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            s.images_at(at + Duration::from_millis(1500)).unwrap().len(),
+            4
+        );
+        assert!(
+            s.artwork_request(at + Duration::from_millis(1500))
+                .is_none()
+        );
+        tap(&mut s, 0);
+        s.images_at(at + Duration::from_millis(1600)).unwrap();
+        assert!(s.images_at(at + Duration::from_secs(2)).unwrap().is_empty());
     }
 
     #[test]

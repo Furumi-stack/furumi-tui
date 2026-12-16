@@ -18,9 +18,18 @@ impl InfobarBackground {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlbumMotion {
+    #[default]
+    Bounce,
+    Zoom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
     pub infobar_background: InfobarBackground,
     pub album_art_2x2: bool,
+    pub animate_album_art: bool,
+    pub album_motion: AlbumMotion,
     pub invert_colors: bool,
 }
 
@@ -33,6 +42,11 @@ impl Preferences {
                 _ => InfobarBackground::None,
             },
             album_art_2x2: value["album_art_2x2"].as_bool().unwrap_or(false),
+            animate_album_art: value["animate_album_art"].as_bool().unwrap_or(false),
+            album_motion: match value["album_motion"].as_str() {
+                Some("zoom") => AlbumMotion::Zoom,
+                _ => AlbumMotion::Bounce,
+            },
             invert_colors: value["invert_colors"].as_bool().unwrap_or(false),
         }
     }
@@ -64,12 +78,13 @@ impl Store {
     pub fn patch(&mut self, value: &Value) -> Option<Value> {
         let patch = value.as_object()?;
         if patch.is_empty()
-            || patch.len() > 3
+            || patch.len() > 5
             || !patch.iter().all(|(key, value)| match key.as_str() {
                 "infobar_background" => {
                     matches!(value.as_str(), Some("none" | "spectrogram" | "bars"))
                 }
-                "album_art_2x2" | "invert_colors" => value.is_boolean(),
+                "album_art_2x2" | "animate_album_art" | "invert_colors" => value.is_boolean(),
+                "album_motion" => matches!(value.as_str(), Some("bounce" | "zoom")),
                 _ => false,
             })
         {
@@ -123,6 +138,7 @@ mod tests {
             InfobarBackground::Spectrogram
         );
         assert!(preferences.album_art_2x2 && preferences.invert_colors);
+        assert!(!preferences.animate_album_art);
         assert_eq!(source, before);
         assert_eq!(
             Preferences::read(
@@ -130,6 +146,20 @@ mod tests {
             ),
             Preferences::default()
         );
+    }
+
+    #[test]
+    fn existing_animations_bounce_and_zoom_is_remembered_while_disabled() {
+        let mut store = Store::default();
+        store.receive(&json!({"album_art_2x2":true,"animate_album_art":true}));
+        assert_eq!(store.preferences().album_motion, AlbumMotion::Bounce);
+        store.patch(&json!({"album_motion":"zoom"})).unwrap();
+        assert!(store.patch(&json!({"album_motion":"unknown"})).is_none());
+        store.patch(&json!({"animate_album_art":false})).unwrap();
+        assert!(!store.preferences().animate_album_art);
+        assert_eq!(store.preferences().album_motion, AlbumMotion::Zoom);
+        store.patch(&json!({"album_motion":"bounce"})).unwrap();
+        assert_eq!(store.preferences().album_motion, AlbumMotion::Bounce);
     }
 
     #[test]
@@ -142,6 +172,11 @@ mod tests {
         assert_eq!(b["album_art_2x2"], true);
         assert_eq!(b["invert_colors"], true);
         assert_eq!(b["future"]["keep"], 42);
+        assert!(store.patch(&json!({"animate_album_art":1})).is_none());
+        let c = store.patch(&json!({"animate_album_art":true})).unwrap();
+        assert!(Preferences::read(&c).animate_album_art);
+        assert_eq!(c["album_art_2x2"], true);
+        assert_eq!(c["future"]["keep"], 42);
         assert!(store.patch(&json!({"future":false})).is_none());
         assert!(store.patch(&json!({"invert_colors":"yes"})).is_none());
     }

@@ -25,9 +25,19 @@ OpenDeck selects the executable for the current architecture through
 `CodePaths` in the bundled manifest. The release's `SHA256SUMS` includes all
 three plugin archives.
 
-To build a package for your own machine, run
-`cargo build -p furumi-opendeck --release --locked` and then
-`pwsh -File integrations/opendeck/package.ps1` from the repository root.
+To build a package for your own machine, run these commands from the repository root.
+
+```powershell
+cargo build -p furumi-opendeck --release --locked
+pwsh -File integrations/opendeck/package.ps1
+```
+
+The script packages the existing binary and prints the ZIP path under
+`integrations/opendeck/dist/`. OpenDeck displays the version from
+`integrations/opendeck/assets/manifest.json`. Keep it in sync with
+`integrations/opendeck/Cargo.toml` when releasing a new plugin.
+CI uses `integrations/opendeck/package_release.py` to combine the native
+ZIPs for each operating system.
 
 ### Optional complete profile
 
@@ -82,16 +92,20 @@ Enable similarity search in Furumi Settings and let the player index your music.
 
 The top row shows up to four distinct, indexed likes, with their release covers.
 Tap a cover to scroll its title and artist on the Infobar. Hold for one second
-to move it into the next slot on the left. A green check marks each pinned
-track. Hold it again to unpin it. Reroll deals fresh tracks into the free
+to move it into the next slot on the left. A bright green border fills as you
+hold the key. It stays around each pinned track with a check mark in the
+corner. Hold it again to unpin it. An amber border shows the progress of
+that gesture. Reroll deals fresh tracks into the free
 slots where possible. Start uses all pins equally to search and play a new
 queue. Back returns to Functions. The picker requires Furumi 0.7.0-rc1 or
 later. Players advertising only single-track liked radio use their two-second
 preview. Earlier players show an update message when the picker opens.
 
-In CONTROL mode the main cover has a **Hold to take** shortcut. Keep it
-pressed through the two-second radial sweep to move playback to this computer.
-A quick tap still opens Functions. Releasing during the sweep cancels the transfer.
+In CONTROL mode, hold the **top-left key** on the player for **1.5 seconds**
+to bring playback to this computer. The green frame fills around **Play here**
+and **Moving…** appears until Furumi confirms the new owner. A quick tap still
+opens Functions. Releasing partway through the hold cancels the transfer.
+The shortcut works with either cover layout and with missing artwork.
 
 Radio starts Furumi's similarity
 radio; its key shows an animated spinner while local/federation results are
@@ -198,7 +212,7 @@ loading and ready states at their native 96×96 resolution.
 
 ## Shared appearance settings
 
-Select any Furumi action in OpenDeck to open the same three global options.
+Select any Furumi action in OpenDeck to open the shared settings.
 Defaults preserve the plain Infobar and single cover key:
 
 - **Infobar background** offers **None**, **Spectrogram** and **Bars**. The
@@ -214,10 +228,16 @@ Defaults preserve the plain Infobar and single cover key:
   Shuffle at the lower right. Their 19 px glyphs have a thin contrasting
   contour directly over the art. Enabled Repeat/Shuffle alone add a solid
   role-accent corner triangle; Repeat One retains its numeral. The first tile
-  stays clean. Each 96 px crop starts at 0 or 130 in a 226 px square, skipping
-  34 px (about 5 mm) of art along each axis. Previews show the measured 6 mm
-  gaps between the 14 mm key screens. The plugin prepares both cover sizes once
-  per image.
+  shows the takeover hint when available. The default static layout keeps
+  the original 96 px crops starting at 0 or 130 in a 226 px square.
+- **Animate album art** is available under **2×2 album art** and starts off.
+  Choose an **Animation style** while it is on. The controls stay fixed.
+  Turning animation off restores the static layout and remembers your style.
+  - **Bounce** keeps the original animation. A 160 px cover bounces across
+    the left four keys at 6 px/s horizontally and 4 px/s vertically.
+  - **Zoom & pan** fills the 233 × 233 area with a 281 × 281 cover. The view
+    glides between all four corners, easing into each turn. The zoom stays
+    constant throughout the 40-second loop.
 - **Invert colors:** black button and Infobar bases with muted blue, amber or
   purple role accents. Menus, device selection and disabled states remain
   distinct; release artwork is unchanged.
@@ -233,6 +253,25 @@ reassign one existing Furumi action to expose one settings entry point.
 three simulated audio samples. `appearance-options.png` shows the complete
 deck. `album-2x2-layout.png` and `album-overlay-controls.png` show the cover
 with physical key spacing and the different Repeat and Shuffle states.
+`album-motion.png` and `album-zoom.png` sample both animations. `hold-feedback.png` shows
+the takeover and radio gestures.
+
+## Shared canvas on Neo
+
+The eight 96 × 96 windows occupy a 507 × 233 virtual canvas. The 137 px stride
+includes 41 px for each 6 mm gap between 14 mm displays. The renderer uses
+one timestamp and clips layers to each visible window. The animated cover
+uses the left 233 × 233 region. `shared-canvas.png` demonstrates a moving
+gradient across all eight keys in the offline preview only.
+
+[OpenAction setImage](https://openaction.amankhanna.me/api/serverbound/states.html#setimage)
+addresses one action instance. The plugin skips unchanged pixels and flushes
+the changed keys together over WebSocket. The
+[OpenDeck device adapter](https://github.com/nekename/OpenDeck/blob/v2.14.2/src-tauri/src/elgato.rs#L30-L94)
+writes each button separately, so physical refreshes can be slightly out of
+step. Use slow transitions across gaps and keep critical feedback on a single
+key. To time rendering and encoding without the host or hardware, run
+`cargo test --release -p furumi-opendeck gradient_frame_cost -- --ignored --nocapture`.
 
 ## Compatibility and license
 

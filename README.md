@@ -521,11 +521,12 @@ playback buttons, direct transfer to an online trusted device, a clean album
 cover key opening Functions, role colors and a scrolling Neo Infobar.
 Tap the sparkles for four random liked release covers. Tap a cover to read the
 track title, hold it for one second to pin it, then start radio with one to
-four pins. Reroll refreshes the free slots. In control mode, hold the main
-cover for two seconds to bring playback here.
+four pins. A green frame marks each pin. Reroll refreshes the free slots.
+In control mode, hold the top-left key for 1.5 seconds to bring playback here.
 Its shared settings offer a scrolling spectrogram or live frequency
-bars for local audio, album art across four keys and role-colored icons on
-black. It targets OpenDeck 2.14.2 on Windows, macOS and Linux. Download the
+bars for local audio, static, bouncing or zoomed album art across four keys
+and role-colored icons on black. It targets OpenDeck 2.14.2 on Windows,
+macOS and Linux. Download the
 `furumi-opendeck` ZIP for your operating system alongside the player from
 [GitHub Releases](https://github.com/Furumi-stack/furumi-tui/releases).
 

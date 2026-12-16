@@ -10,7 +10,7 @@ use image::RgbImage;
 use crate::Surface;
 use crate::model::{Binding, Deck, PendingTransfer, Screen};
 
-pub const TAKE_TIME: Duration = Duration::from_secs(2);
+pub const TAKE_TIME: Duration = Duration::from_millis(1500);
 const PIN_TIME: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
@@ -76,6 +76,20 @@ pub struct Hold {
     pub since: Instant,
 }
 
+impl Hold {
+    fn duration(&self) -> Duration {
+        match self.target {
+            Target::Track(_) => PIN_TIME,
+            Target::Take { .. } => TAKE_TIME,
+        }
+    }
+
+    pub fn progress(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.since).as_secs_f32() / self.duration().as_secs_f32())
+            .min(1.0)
+    }
+}
+
 pub fn takeover_owner(snapshot: &Snapshot) -> Option<&str> {
     let owner = snapshot.active_device_id.as_deref()?;
     (snapshot.role == Role::Control
@@ -88,6 +102,16 @@ pub fn takeover_owner(snapshot: &Snapshot) -> Option<&str> {
 }
 
 impl Deck {
+    pub fn track_hold(&self, slot: usize) -> Option<&Hold> {
+        let Screen::Picker(p) = &self.screen else {
+            return None;
+        };
+        let card = p.cards.get(slot)?;
+        self.holds
+            .values()
+            .find(|hold| matches!(&hold.target, Target::Track(key) if *key == card.seed.key))
+    }
+
     pub fn capture_hold(
         &mut self,
         context: &str,
@@ -206,11 +230,7 @@ impl Surface {
     ) -> Option<ClientMessage> {
         let deck = self.decks.get_mut(device)?;
         let hold = deck.holds.get(context)?;
-        let duration = match hold.target {
-            Target::Track(_) => PIN_TIME,
-            Target::Take { .. } => TAKE_TIME,
-        };
-        if now.saturating_duration_since(hold.since) < duration {
+        if now.saturating_duration_since(hold.since) < hold.duration() {
             return None;
         }
         let target = deck.holds.remove(context)?.target;
@@ -232,8 +252,7 @@ impl Surface {
             }
             Target::Take { owner, local } => {
                 if !matches!(deck.screen, Screen::Player)
-                    || snapshot.role != Role::Control
-                    || snapshot.active_device_id.as_ref() != Some(&owner)
+                    || takeover_owner(snapshot) != Some(owner.as_str())
                     || snapshot.self_device_id != local
                 {
                     return None;

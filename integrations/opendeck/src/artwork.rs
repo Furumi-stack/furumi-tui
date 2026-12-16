@@ -6,21 +6,37 @@ use base64::Engine as _;
 use furumi_control_protocol::Snapshot;
 use image::RgbImage;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
-pub const KEY_PIXELS: u32 = 96;
-// A 6 mm gap corresponds to 41 pixels on a 14 mm, 96-pixel key.
-pub const GAP_PX: u32 = 41;
-pub const KEY_STRIDE: u32 = KEY_PIXELS + GAP_PX;
-pub const PHYSICAL_MOSAIC_SIZE: u32 = KEY_PIXELS * 2 + GAP_PX;
-// Trim slightly less art than the physical 6 mm spacers: about 5 mm per axis.
-pub const ART_GAP_PX: u32 = 34;
-pub const ART_STRIDE: u32 = KEY_PIXELS + ART_GAP_PX;
-pub const MOSAIC_SIZE: u32 = KEY_PIXELS * 2 + ART_GAP_PX;
+use crate::canvas::{self, KEY_PIXELS};
+use crate::settings::AlbumMotion;
 
-/// Both cover sizes share the lifetime of a single artwork response.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
+// Preserve the original, slightly tighter crop for static 2×2 covers.
+pub const ART_GAP_PX: u32 = 34;
+const ART_STRIDE: u32 = KEY_PIXELS + ART_GAP_PX;
+const MOSAIC_SIZE: u32 = KEY_PIXELS + ART_STRIDE;
+pub const COVER_SIZE: u32 = 160;
+// Move a little farther than a physical gap so the centre can come into view.
+const PAN_RANGE: u32 = 48;
+const ZOOM_SIZE: u32 = canvas::HEIGHT + PAN_RANGE;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ArtPosition {
+    Bounce(u32, u32),
+    Zoom(f32, f32),
+}
+
+pub fn mosaic_slot(slot: usize) -> bool {
+    matches!(slot, 0 | 1 | 4 | 5)
+}
+
+/// All cover sizes share the lifetime of a single artwork response.
 pub struct PreparedArt {
     small: RgbImage,
     square: RgbImage,
+    moving: RgbImage,
+    zoomed: RgbImage,
+    backdrop: RgbImage,
+    pub since: Instant,
 }
 
 pub struct CoverReply<T> {
@@ -65,26 +81,89 @@ impl PreparedArt {
             side,
             side,
         );
+        // Prepare the dim, soft extension underneath the moving cover once.
+        let mut wash = image::imageops::thumbnail(&*square, 5, 5);
+        for channel in wash.as_mut() {
+            *channel = 8 + *channel / 4;
+        }
+        let resize = |size| {
+            image::imageops::resize(&*square, size, size, image::imageops::FilterType::Lanczos3)
+        };
         Self {
-            small: image::imageops::resize(
-                &*square,
-                KEY_PIXELS,
-                KEY_PIXELS,
-                image::imageops::FilterType::Lanczos3,
+            small: resize(KEY_PIXELS),
+            square: resize(MOSAIC_SIZE),
+            moving: resize(COVER_SIZE),
+            zoomed: resize(ZOOM_SIZE),
+            backdrop: image::imageops::resize(
+                &wash,
+                canvas::HEIGHT,
+                canvas::HEIGHT,
+                image::imageops::FilterType::Triangle,
             ),
-            square: image::imageops::resize(
-                &*square,
-                MOSAIC_SIZE,
-                MOSAIC_SIZE,
-                image::imageops::FilterType::Lanczos3,
-            ),
+            since: Instant::now(),
         }
     }
     pub fn small(&self) -> &RgbImage {
         &self.small
     }
+
     pub fn square(&self) -> &RgbImage {
         &self.square
+    }
+
+    pub fn static_tile(&self, slot: usize) -> RgbImage {
+        let x = (slot % 4) as u32 * ART_STRIDE;
+        let y = (slot / 4) as u32 * ART_STRIDE;
+        image::imageops::crop_imm(self.square(), x, y, KEY_PIXELS, KEY_PIXELS).to_image()
+    }
+
+    pub fn position(&self, now: Instant, motion: AlbumMotion) -> ArtPosition {
+        // All four windows sample the same 100 ms tick, even after skipped frames.
+        let ticks = now.saturating_duration_since(self.since).as_millis() / 100;
+        if motion == AlbumMotion::Zoom {
+            // Cross diagonally, travel along one edge, then mirror the path.
+            // Ease into each corner and keep fractional pixels for slow pans.
+            const LEG: u128 = 100;
+            let t = (ticks % LEG) as f32 / LEG as f32;
+            let span = PAN_RANGE as f32;
+            let offset = span * t * t * (3.0 - 2.0 * t);
+            return match ticks / LEG % 4 {
+                0 => ArtPosition::Zoom(offset, offset),
+                1 => ArtPosition::Zoom(span - offset, span),
+                2 => ArtPosition::Zoom(offset, span - offset),
+                _ => ArtPosition::Zoom(span - offset, 0.0),
+            };
+        }
+        let bounce = |speed: u128| {
+            let travel = canvas::HEIGHT - COVER_SIZE;
+            let phase = ((ticks * speed + 5) / 10 % u128::from(2 * travel)) as u32;
+            travel - phase.abs_diff(travel)
+        };
+        ArtPosition::Bounce(bounce(6), bounce(4))
+    }
+
+    pub fn moving_tile(&self, slot: usize, position: ArtPosition, invert: bool) -> RgbImage {
+        match position {
+            ArtPosition::Bounce(x, y) => {
+                let mut tile = RgbImage::new(KEY_PIXELS, KEY_PIXELS);
+                if !invert {
+                    canvas::overlay(&mut tile, slot, &self.backdrop, (0, 0));
+                }
+                canvas::overlay(&mut tile, slot, &self.moving, (x, y));
+                tile
+            }
+            ArtPosition::Zoom(dx, dy) => {
+                let (left, top) = canvas::origin(slot);
+                RgbImage::from_fn(KEY_PIXELS, KEY_PIXELS, |x, y| {
+                    image::imageops::interpolate_bilinear(
+                        &self.zoomed,
+                        (left + x) as f32 + dx,
+                        (top + y) as f32 + dy,
+                    )
+                    .expect("the zoomed cover spans every mosaic window at both extremes")
+                })
+            }
+        }
     }
 }
 
@@ -195,6 +274,55 @@ impl Artwork {
 mod tests {
     use super::*;
     use crate::preview::fixture;
+
+    #[test]
+    fn zoom_visits_every_corner_and_keeps_all_four_windows_filled() {
+        let art = PreparedArt::new(RgbImage::from_fn(ZOOM_SIZE, ZOOM_SIZE, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 177])
+        }));
+        let position = |ms| art.position(art.since + Duration::from_millis(ms), AlbumMotion::Zoom);
+        for (sec, dx, dy) in [
+            (0, 0, 0),
+            (10, 48, 48),
+            (20, 0, 48),
+            (30, 48, 0),
+            (40, 0, 0),
+        ] {
+            let at = position(sec * 1000);
+            assert_eq!(at, ArtPosition::Zoom(dx as f32, dy as f32));
+            for slot in [0, 1, 4, 5] {
+                let (x, y) = canvas::origin(slot);
+                let expected =
+                    image::imageops::crop_imm(&art.zoomed, x + dx, y + dy, KEY_PIXELS, KEY_PIXELS)
+                        .to_image();
+                assert_eq!(art.moving_tile(slot, at, false), expected);
+                assert_eq!(art.moving_tile(slot, at, true), expected);
+            }
+        }
+        let mut previous = (0.0, 0.0);
+        for tick in 0..=400 {
+            let ArtPosition::Zoom(x, y) = position(tick * 100) else {
+                panic!()
+            };
+            assert!((0.0..=48.0).contains(&x) && (0.0..=48.0).contains(&y));
+            assert!((x - previous.0).abs() < 1.0 && (y - previous.1).abs() < 1.0);
+            previous = (x, y);
+        }
+    }
+
+    #[test]
+    fn zoom_interpolates_fractional_offsets_across_the_same_gap() {
+        let art = PreparedArt::new(RgbImage::from_fn(ZOOM_SIZE, ZOOM_SIZE, |x, y| {
+            image::Rgb([if x % 2 == 0 { 0 } else { 200 }, (y % 256) as u8, 177])
+        }));
+        let at = art.position(art.since + Duration::from_millis(2500), AlbumMotion::Zoom);
+        assert_eq!(at, ArtPosition::Zoom(7.5, 7.5));
+        for slot in [0, 1, 4, 5] {
+            let tile = art.moving_tile(slot, at, false);
+            assert!(tile.pixels().all(|p| p[0] == 100 && p[2] == 177));
+            assert_eq!(tile.get_pixel(0, 0)[1], canvas::origin(slot).1 as u8 + 8);
+        }
+    }
 
     #[test]
     fn no_request_without_visible_cover_and_missing_is_terminal_for_this_generation() {

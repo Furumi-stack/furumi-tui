@@ -114,6 +114,14 @@ pub type Instances = BTreeMap<String, Instance>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opendeck_manifest_matches_plugin_package_version() {
+        let manifest: Value =
+            serde_json::from_str(include_str!("../assets/manifest.json")).unwrap();
+        assert_eq!(manifest["Version"], env!("CARGO_PKG_VERSION"));
+    }
+
     #[test]
     fn parses_actual_opendeck_2142_infobar_event_and_emits_set_image() {
         let event:Event=serde_json::from_value(json!({"event":"willAppear","action":INFOBAR,"context":"sd-TEST.Furumi.Infobar.0.0","device":"sd-TEST","payload":{"settings":{},"coordinates":{"row":0,"column":0},"controller":"Infobar","state":0,"isInMultiAction":false}})).unwrap();
